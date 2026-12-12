@@ -734,6 +734,25 @@ def test_readme_section_items_in_order(env, no_s3):
 
 
 # @spec EVAL-DATA-004
+def test_readme_metrics_table_is_in_a_closed_details_block(env, no_s3):
+    assert env.run() == 0
+    section = env.section()
+    start, end = section.index("<details>"), section.index("</details>")
+    assert section.count("<details") == 1, "exactly one collapsible block, never `open`"
+    block = section[start:end]
+    assert "<summary>Per-population metrics (6 populations)</summary>" in block
+    table = (env.out / "metrics.md").read_text().strip()
+    assert table in block
+    # The table needs a blank line after </summary> to render as markdown on GitHub.
+    assert "</summary>\n\n|" in block
+    # Everything else stays visible, outside the block.
+    outside = section[:start] + section[end:]
+    for visible in ("51%", CONFIDENCE_SENTENCE, "noisy", "confusion_matrix.png", PAIR_LINES[0],
+                    "Calibration has not been measured for this model."):
+        assert visible in outside, visible
+
+
+# @spec EVAL-DATA-004
 def test_readme_section_shows_reliability_diagram_when_calibrated(tmp_path, no_s3):
     e = Env(tmp_path, _report(calibration=OVER))
     assert e.run() == 0

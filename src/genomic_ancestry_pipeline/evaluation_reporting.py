@@ -479,7 +479,8 @@ def readme_section(evaluation: dict, table: str, image_dir: str) -> str:
         f"{small_text}. Per-population figures are noisy at these sample sizes.\n"
         "- The model uses chromosome 15 only, which limits how well it separates closely "
         "related populations.",
-        table.rstrip("\n"),
+        f"<details>\n<summary>Per-population metrics ({k} populations)</summary>\n\n"
+        + table.rstrip("\n") + "\n\n</details>",
         f"![Held-out test confusion matrix, coloured by share of each true population]"
         f"({image_dir}/confusion_matrix.png)",
     ]

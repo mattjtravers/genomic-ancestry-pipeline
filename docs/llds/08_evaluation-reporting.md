@@ -122,7 +122,7 @@ The generated body contains, in order:
 4. Caveats, each stated plainly:
    - Test-set support per population, from the data: its range and median, naming any population with fewer than 5 test samples. Per-population figures are therefore noisy.
    - The model uses chromosome 15 only, which limits how well it can separate closely related populations.
-5. The metrics table (contents of `metrics.md`).
+5. The metrics table (contents of `metrics.md`), inside a `<details>` element closed by default with the summary "Per-population metrics (K populations)". Twenty-six rows would push the heatmap, the confused pairs and the calibration result out of view; collapsed, the section reads at a glance, and the table is one click away.
 6. The confusion-matrix heatmap (`reports/evaluation/confusion_matrix.png`).
 7. The most-often-confused pairs, as a numbered list ("TSI ↔ GBR: 12 (10 / 2)").
 8. Calibration: the reliability diagram and its interpretive sentence, or "Calibration has not been measured for this model."
