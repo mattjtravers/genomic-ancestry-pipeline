@@ -19,6 +19,16 @@ Parameters:
     Description: S3 bucket containing data/raw/ inputs and models/ artifact bundles.
     AllowedPattern: '^[a-z0-9][a-z0-9\-]{1,61}[a-z0-9]$'
 
+  # No Default: a deploy without an address fails rather than creating an alarm
+  # nobody hears. Passed at deploy time (bin/04_deploy.sh reads PHENO_ALERT_EMAIL)
+  # so the operator's address is never committed to this public repository.
+  # @spec DEPLOY-BE-048
+  AlertEmail:
+    Type: String
+    Description: Email address that receives 5xx alarm notifications.
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    ConstraintDescription: Must be an email address.
+
 Resources:
 
   # Explicit HTTP API (not the implicit ServerlessHttpApi) so CORS and
@@ -99,6 +109,54 @@ Resources:
     Properties:
       LogGroupName: !Sub /aws/lambda/phenotype-inference-${ModelRunId}
       RetentionInDays: 14
+
+  # Alerting (docs/llds/06_deployment.md § Alerting).
+  # @spec DEPLOY-BE-049
+  InferenceAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: phenotype-inference-alerts
+
+  # Standalone so that changing AlertEmail replaces only the subscription.
+  # AWS emails a confirmation link; nothing is delivered until it is followed.
+  # @spec DEPLOY-BE-050
+  InferenceAlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref InferenceAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # The API's 5xx count, not Lambda Errors: the handler returns its failures as
+  # 500/503 responses, which Lambda does not count as errors, and the gateway's
+  # own 503 on a 30 s integration timeout never reaches the handler at all.
+  # @spec DEPLOY-BE-051, DEPLOY-BE-052, DEPLOY-BE-053, DEPLOY-BE-054, DEPLOY-BE-055
+  InferenceApi5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: phenotype-inference-api-5xx
+      AlarmDescription: >-
+        The genomic ancestry inference HTTP API returned a 5xx response.
+        Search the /aws/lambda/phenotype-inference-<ModelRunId> log group for the
+        failing request's apigw-requestid; a 503 with no matching log line is an
+        API Gateway integration timeout.
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref InferenceHttpApi
+        - Name: Stage
+          Value: $default
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref InferenceAlertTopic
+      OKActions:
+        - !Ref InferenceAlertTopic
 
 Outputs:
   ApiEndpoint:

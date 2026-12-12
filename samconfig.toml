@@ -19,6 +19,8 @@ s3_prefix = "sam-deploy"
 resolve_image_repos = false
 fail_on_empty_changeset = false
 # Operator must pass --parameter-overrides ModelRunId=<run_id> PhenoS3Bucket=<bucket>
+# AlertEmail=<address> (bin/04_deploy.sh fills these from RUN_ID, PHENO_S3_BUCKET
+# and PHENO_ALERT_EMAIL; AlertEmail is never committed here).
 # (typically piped from launch_training.py stdout).
 
 [default.validate.parameters]

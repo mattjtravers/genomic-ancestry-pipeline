@@ -54,13 +54,27 @@
 
 ## Infrastructure-as-Code (SAM)
 
-- [x] **DEPLOY-BE-014**: The inference Lambda, its HTTP API routes, its execution role, and its CloudWatch log group shall be declared in a SAM template at the repo root and deployable end-to-end via `sam build && sam deploy`.
+- [x] **DEPLOY-BE-014**: The inference Lambda, its HTTP API routes, its execution role, its CloudWatch log group, and its alerting SNS topic, email subscription, and CloudWatch alarm shall be declared in a SAM template at the repo root and deployable end-to-end via `sam build && sam deploy`.
 - [x] **DEPLOY-BE-015**: The SAM template shall expose `MODEL_RUN_ID` and `PHENO_S3_BUCKET` as CloudFormation stack parameters, surfaced to the Lambda as environment variables of the same name.
 - [x] **DEPLOY-BE-044**: When `sam deploy` in `bin/04_deploy.sh` succeeds, the script shall send one `GET {ApiEndpoint}/health` request with a 35-second client timeout and print the HTTP status and elapsed time.
 - [x] **DEPLOY-BE-045**: If the post-deploy `GET /health` in `bin/04_deploy.sh` does not return HTTP 200, then the script shall exit non-zero.
 - [x] **DEPLOY-BE-046**: If `sam deploy` in `bin/04_deploy.sh` fails, then the script shall exit non-zero without sending the post-deploy `GET /health` request.
 - [x] **DEPLOY-BE-020**: The SAM template shall declare an `AWS::Logs::LogGroup` for the inference Lambda with `RetentionInDays: 14`.
 - [x] **DEPLOY-BE-042**: The SAM template shall set the inference Lambda's `LoggingConfig` to `LogFormat: JSON`, `ApplicationLogLevel: INFO`, and `SystemLogLevel: INFO`, with no `LogGroup` override, so records go to the log group declared per `DEPLOY-BE-020`.
+
+## Alerting
+
+- [x] **DEPLOY-BE-048**: The SAM template shall declare a stack parameter `AlertEmail` of type `String` with no `Default` and an `AllowedPattern` of `^[^@\s]+@[^@\s]+\.[^@\s]+$`.
+- [x] **DEPLOY-BE-049**: The SAM template shall declare an `AWS::SNS::Topic` with `TopicName: phenotype-inference-alerts` and no inline `Subscription` property.
+- [x] **DEPLOY-BE-050**: The SAM template shall declare a standalone `AWS::SNS::Subscription` resource on the `phenotype-inference-alerts` topic with `Protocol: email` and `Endpoint` set to the `AlertEmail` parameter.
+- [x] **DEPLOY-BE-051**: The SAM template shall declare an `AWS::CloudWatch::Alarm` with `AlarmName: phenotype-inference-api-5xx` on the metric `5xx` in namespace `AWS/ApiGateway`, with exactly the dimensions `ApiId` (the inference HTTP API's id) and `Stage` (`$default`).
+- [x] **DEPLOY-BE-052**: The `phenotype-inference-api-5xx` alarm shall use `Statistic: Sum`, `Period: 300`, `EvaluationPeriods: 1`, `Threshold: 1`, and `ComparisonOperator: GreaterThanOrEqualToThreshold`.
+- [x] **DEPLOY-BE-053**: The `phenotype-inference-api-5xx` alarm shall set `TreatMissingData: notBreaching`.
+- [x] **DEPLOY-BE-054**: The `phenotype-inference-api-5xx` alarm shall list the `phenotype-inference-alerts` topic as its only `AlarmActions` entry and its only `OKActions` entry.
+- [x] **DEPLOY-BE-055**: The `phenotype-inference-api-5xx` alarm's `AlarmDescription` shall contain the text `/aws/lambda/phenotype-inference-` and the text `apigw-requestid`.
+- [x] **DEPLOY-BE-056**: If any of `RUN_ID`, `PHENO_S3_BUCKET`, or `PHENO_ALERT_EMAIL` is unset or empty when `bin/04_deploy.sh` starts, then the script shall exit non-zero before running any `aws`, `docker`, or `sam` command.
+- [x] **DEPLOY-BE-057**: `bin/04_deploy.sh` shall pass the value of `PHENO_ALERT_EMAIL` to `sam deploy` as the stack parameter `AlertEmail`.
+- [x] **DEPLOY-BE-058**: When `sam deploy` in `bin/04_deploy.sh` succeeds, the script shall, immediately afterwards and before reading the stack's `ApiEndpoint` output, print to stdout a line containing `confirm` and `PHENO_ALERT_EMAIL`'s value, stating that alarm emails are delivered only after the SNS subscription confirmation link has been followed.
 
 ## Training Launcher
 

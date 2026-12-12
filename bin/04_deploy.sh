@@ -3,11 +3,14 @@
 # sam deploy will prompt for confirmation before creating resources.
 # On success, warms the Lambda with one GET /health (exiting non-zero unless it
 # returns 200), then prints an export statement for PHENO_API_ENDPOINT.
-# @spec DEPLOY-BE-044, DEPLOY-BE-045, DEPLOY-BE-046
+# PHENO_ALERT_EMAIL is the address the 5xx alarm emails (stack parameter AlertEmail).
+# @spec DEPLOY-BE-044, DEPLOY-BE-045, DEPLOY-BE-046, DEPLOY-BE-056, DEPLOY-BE-057,
+#       DEPLOY-BE-058
 set -euo pipefail
 
 : "${RUN_ID:?Set RUN_ID before running this script (see 03_train.sh output)}"
 : "${PHENO_S3_BUCKET:?Set PHENO_S3_BUCKET before running this script}"
+: "${PHENO_ALERT_EMAIL:?Set PHENO_ALERT_EMAIL to the address that receives 5xx alarm emails}"
 
 REGION="us-east-1"
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text --no-cli-pager)
@@ -32,7 +35,11 @@ uv run sam deploy \
     --no-confirm-changeset \
     --parameter-overrides \
         ModelRunId="$RUN_ID" \
-        PhenoS3Bucket="$PHENO_S3_BUCKET"
+        PhenoS3Bucket="$PHENO_S3_BUCKET" \
+        AlertEmail="$PHENO_ALERT_EMAIL"
+
+echo ""
+echo "Alarm emails go to ${PHENO_ALERT_EMAIL} only after you confirm the SNS subscription (follow the link in the AWS confirmation email; needed once per address)."
 
 ENDPOINT=$(aws cloudformation describe-stacks \
     --stack-name phenotype-inference \

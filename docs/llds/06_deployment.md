@@ -2,7 +2,7 @@
 
 ## Context and Design Philosophy
 
-This component owns all AWS infrastructure concerns: S3 bucket structure, SageMaker training job configuration, Lambda inference wrapper, and IAM policies.
+This component owns all AWS infrastructure concerns: S3 bucket structure, SageMaker training job configuration, Lambda inference wrapper, alerting on inference failures, and IAM policies.
 
 The two AWS execution environments have distinct roles:
 - **SageMaker Training Job** — canonical environment for training; runs `genomic_ancestry_pipeline.sagemaker_train` in a custom container built from `Dockerfile.train`
@@ -196,6 +196,29 @@ The handler maps exceptions from `predict()` by class, never by message:
 
 Model-bundle completeness is checked on the first load (cold start, on the first `/predict` or `/health` call): all of `model.json`, `feature_registry.json`, `imputation_medians.json`, `evaluation_report.json`, `label_encoder.json` must be present. If any are missing, the handler raises and every subsequent request in that container lifecycle short-circuits to `503 MODEL_UNAVAILABLE` without re-attempting the load. A load cut short by the 29-second invocation timeout is not a failed load: it is not recorded as failed, and the next request re-attempts it.
 
+### Alerting
+
+Logs explain a failure once someone looks; alerting makes sure someone looks. The stack declares one CloudWatch alarm on the HTTP API's server-error count, which emails the operator through an SNS topic.
+
+**Signal.** The alarm watches the HTTP API's built-in `5xx` metric (namespace `AWS/ApiGateway`, dimensions `ApiId` and `Stage = $default`), not the Lambda's `Errors` metric. The handler catches its own failures and returns them as responses (`503 MODEL_UNAVAILABLE`, `500 INFERENCE_FAILED`, `500 INTERNAL_ERROR`), so those invocations end normally and Lambda does not count them as errors. The API's `5xx` count includes every one of them, plus the gateway's own `503` when a request outlasts its 30-second integration timeout (§ Cold start), which never reaches the handler's error contract. The metric is published per API and stage by default at no charge. The API keeps its id across deploys, while the function is renamed with every `ModelRunId`, so the alarm never needs to follow a new function. Client errors (`400`) and throttled requests (`429`) are 4xx and do not count.
+
+| Setting | Value |
+|---|---|
+| Statistic, period | `Sum` over 300 seconds |
+| Fires when | sum ≥ 1 in one period (`GreaterThanOrEqualToThreshold`, `Threshold: 1`, `EvaluationPeriods: 1`) |
+| Missing data | `notBreaching` — a period with no traffic publishes no datapoint and counts as healthy |
+| Actions | the SNS topic, on entering `ALARM` (`AlarmActions`) and on returning to `OK` (`OKActions`) |
+
+Any server error is worth a look: in this API every 5xx is either an outage (`MODEL_UNAVAILABLE`, gateway timeout) or a bug (`INFERENCE_FAILED`, `INTERNAL_ERROR`), and real traffic is low enough that a single one is not noise. CloudWatch notifies only on state changes, so a sustained outage sends one email when it starts and one when it clears, not one per period. Because the period is five minutes, an email arrives up to about ten minutes after the first failing request. When the alarm is first created it moves from `INSUFFICIENT_DATA` to `OK`, which sends one `OK` email if the subscription is already confirmed.
+
+**Description.** The alarm is named `phenotype-inference-api-5xx`, and its `AlarmDescription` (which CloudWatch includes in every notification email) names the inference HTTP API and tells the reader to search the `/aws/lambda/phenotype-inference-*` log group for the failing request's `apigw-requestid` (§ Logging), so the email says where to start.
+
+**Delivery.** An `AWS::SNS::Topic` named `phenotype-inference-alerts` with one `AWS::SNS::Subscription` (protocol `email`) whose endpoint is the stack parameter `AlertEmail`. The address is a deploy-time parameter, never committed: the repository is public, and the address is the operator's personal contact. `bin/04_deploy.sh` reads it from the `PHENO_ALERT_EMAIL` environment variable and passes it as `AlertEmail`. The subscription is its own resource rather than inline on the topic, so changing the address replaces just the subscription. `AlertEmail` has no default, so a deploy that omits it fails instead of creating an alarm nobody hears; it carries an `AllowedPattern` of `^[^@\s]+@[^@\s]+\.[^@\s]+$`, so a malformed address fails when the changeset is created rather than silently at delivery.
+
+AWS sends a confirmation email when a subscription is created or its address changes; until the recipient follows its link, the subscription is pending and the alarm's notifications are not delivered. The alarm itself still changes state and is visible in the CloudWatch console. Immediately after every successful `sam deploy`, before the stack's `ApiEndpoint` output is read, the deploy script prints a reminder that alerts are delivered only once the subscription is confirmed. It prints the reminder unconditionally rather than checking the subscription's status, which would need an extra SNS read permission for the operator.
+
+**Cost.** One standard-resolution alarm and email notifications both sit inside the AWS free tier (10 alarms; 1,000 email notifications per month).
+
 ### Infrastructure-as-Code (AWS SAM)
 
 The inference Lambda, API Gateway routes, and execution role are declared in an **AWS SAM** template at the repo root. SAM is used for the inference side only — SageMaker training launches are imperative (see § Training Launch above) and intentionally not part of the SAM stack.
@@ -214,6 +237,7 @@ Template structure (summary):
 - Two `Event`s of type `HttpApi`: `POST /predict` and `GET /health`, both routed to the same function
 - An `AWS::IAM::Role` granting `s3:GetObject` on `s3://{PHENO_S3_BUCKET}/models/*` and CloudWatch Logs write access (matching the existing `DEPLOY-BE-012` policy shape)
 - An `AWS::Logs::LogGroup` for the Lambda with `RetentionInDays: 14` — default ("never expire") is a silent cost trap; 14 days is plenty for a demo's forensic window
+- An `AWS::SNS::Topic`, an `AWS::SNS::Subscription` (`email`, endpoint from the `AlertEmail` parameter), and an `AWS::CloudWatch::Alarm` on the HTTP API's `5xx` metric (§ Alerting)
 
 Workflow:
 
@@ -223,6 +247,8 @@ Workflow:
 | `sam build` | Builds the Lambda container image |
 | `sam deploy` | Pushes image to ECR + deploys/updates the CloudFormation stack |
 | `sam local invoke` / `sam local start-api` | Runs the Lambda locally inside Docker — useful for smoke-testing the handler against a real model artifact in S3 (requires AWS credentials and a valid `MODEL_RUN_ID`) |
+
+**Required environment.** `bin/04_deploy.sh` requires `RUN_ID`, `PHENO_S3_BUCKET`, and `PHENO_ALERT_EMAIL`, and exits non-zero before any AWS call if one is unset or empty. It passes them to `sam deploy` as the stack parameters `ModelRunId`, `PhenoS3Bucket`, and `AlertEmail`.
 
 **Post-deploy warm-up.** `bin/04_deploy.sh` wraps `sam build` and `sam deploy`. Once `sam deploy` succeeds and the stack's `ApiEndpoint` output is read, the script sends one `GET {ApiEndpoint}/health` (client timeout 35 seconds) and prints the HTTP status and elapsed time. The first cold start after a deploy is the slowest one a visitor could hit (§ Cold start); this call makes the operator pay it instead, and doubles as a smoke check: if the response is not `200`, the script exits non-zero so a broken deploy is noticed at deploy time. If `sam deploy` fails, the script stops before the warm-up.
 
@@ -261,6 +287,8 @@ Two roles:
 | Warm-up route | `GET /health` that loads the model bundle | Warm up with a dummy `POST /predict`; a `/health` that returns without loading the model | A dummy predict runs a full inference for nothing and needs a valid VCF in the client. A `/health` that skips the load would leave the expensive part of the cold start for the visitor's first real prediction. |
 | Lambda timeout | 29 seconds | 60 seconds; 30 seconds | API Gateway HTTP API cuts off integrations at 30 seconds whatever the Lambda timeout. A longer Lambda timeout only means the gateway answers first with its own 503, outside the error contract, while the Lambda keeps running and billing. At 29 seconds the Lambda times out first. |
 | Cost cap | API Gateway stage throttling (2 rps, burst 10) | Lambda reserved concurrency; AWS WAF rate rules; API keys | Throttling rejects excess requests before any Lambda runs and needs no extra service. WAF adds a monthly charge larger than the demo's spend. API keys cannot be kept secret in a static site. |
+| Alarm signal | HTTP API `5xx` count (`ApiId`, `Stage`), ≥ 1 in 5 minutes | Lambda `Errors`; a CloudWatch Logs metric filter on `level = ERROR`; a higher threshold or several evaluation periods | Lambda `Errors` misses every failure the handler returns as a response, which is every server failure in the error contract, and misses gateway timeouts. A log metric filter would see handler errors but not gateway timeouts, and adds a resource to keep in step with the log format. A higher threshold would hide single `INFERENCE_FAILED` bugs, and real traffic is too low for one failure to be noise. |
+| Alert delivery | SNS email to an address passed at deploy time (`AlertEmail` ← `PHENO_ALERT_EMAIL`), notifying on `ALARM` and on `OK` | Address committed in `template.yaml` or `samconfig.toml`; Slack or chat webhook; no notification (console only) | The repository is public and the address is personal, so it stays out of version control. Email needs no extra service or secret. A console-only alarm relies on someone checking. The `OK` notification tells the operator an incident has cleared without opening the console. |
 | Model→Lambda binding | `sam deploy --parameter-overrides MODEL_RUN_ID=<run_id>` after a successful training run | SSM Parameter Store lookup at Lambda cold start, "latest" S3 pointer, dynamic discovery | Explicit binding keeps the CFN stack as the source of truth for what's deployed; avoids hidden runtime coupling between training and inference |
 
 ## Open Questions & Future Decisions

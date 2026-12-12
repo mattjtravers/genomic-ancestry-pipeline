@@ -4,6 +4,7 @@ These tests parse ``template.yaml`` and ``samconfig.toml`` as data and assert
 structural properties. They do NOT call AWS. ``test_template_validates_via_sam``
 shells out to ``sam validate`` if the SAM CLI is installed (skipped otherwise).
 """
+
 from __future__ import annotations
 
 import shutil
@@ -21,6 +22,7 @@ SAMCONFIG_PATH = REPO_ROOT / "samconfig.toml"
 
 def _sam_yaml_loader():
     """SAM templates use !Ref / !GetAtt / !Sub short-form tags that PyYAML refuses by default."""
+
     class _SamLoader(yaml.SafeLoader):
         pass
 
@@ -141,8 +143,7 @@ def test_template_declares_log_group_with_14_day_retention(resources):
     log_groups = _resources_of_type(resources, "AWS::Logs::LogGroup")
     assert log_groups, "template.yaml must declare an AWS::Logs::LogGroup for the inference Lambda"
     assert any(
-        lg.get("Properties", {}).get("RetentionInDays") == 14
-        for lg in log_groups.values()
+        lg.get("Properties", {}).get("RetentionInDays") == 14 for lg in log_groups.values()
     ), "Log group must set RetentionInDays: 14"
 
 
@@ -306,3 +307,108 @@ def test_declared_log_group_is_the_functions_default_group(resources):
     assert f"/aws/lambda/{fn_name}" in names, (
         f"declared log group(s) {names} must match the function's default /aws/lambda/{fn_name}"
     )
+
+
+# ── Alerting: SNS topic, email subscription, 5xx alarm ────────────────────────
+
+ALERT_TOPIC_NAME = "phenotype-inference-alerts"
+ALARM_NAME = "phenotype-inference-api-5xx"
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+def _single_resource(resources: dict, type_name: str, **props) -> tuple[str, dict]:
+    """Return the one resource of ``type_name`` whose properties match ``props``."""
+    matches = {
+        k: v.get("Properties", {}) or {}
+        for k, v in _resources_of_type(resources, type_name).items()
+        if all((v.get("Properties", {}) or {}).get(p) == val for p, val in props.items())
+    }
+    assert len(matches) == 1, (
+        f"expected exactly one {type_name} with {props}; found {list(matches)}"
+    )
+    return next(iter(matches.items()))
+
+
+@pytest.fixture(scope="module")
+def alert_topic(resources) -> tuple[str, dict]:
+    return _single_resource(resources, "AWS::SNS::Topic", TopicName=ALERT_TOPIC_NAME)
+
+
+@pytest.fixture(scope="module")
+def alarm(resources) -> dict:
+    return _single_resource(resources, "AWS::CloudWatch::Alarm", AlarmName=ALARM_NAME)[1]
+
+
+# @spec DEPLOY-BE-048
+def test_alert_email_parameter_is_required_and_pattern_checked(template):
+    import re
+
+    param = template.get("Parameters", {}).get("AlertEmail")
+    assert param is not None, "template.yaml must declare an AlertEmail parameter"
+    assert param.get("Type") == "String"
+    assert "Default" not in param, "AlertEmail must have no Default, so a deploy without it fails"
+    assert param.get("AllowedPattern") == EMAIL_PATTERN
+    pattern = re.compile(param["AllowedPattern"])
+    assert pattern.fullmatch("operator@example.com")
+    for bad in ("", "operator", "operator@example", "a b@example.com", "@example.com"):
+        assert not pattern.fullmatch(bad), f"{bad!r} must be rejected"
+
+
+# @spec DEPLOY-BE-049
+def test_alert_topic_has_no_inline_subscription(alert_topic):
+    _, props = alert_topic
+    assert "Subscription" not in props, "subscribe via a standalone AWS::SNS::Subscription"
+
+
+# @spec DEPLOY-BE-050
+def test_email_subscription_targets_alert_topic_with_alert_email(resources, alert_topic):
+    topic_id, _ = alert_topic
+    subs = _resources_of_type(resources, "AWS::SNS::Subscription")
+    assert len(subs) == 1, f"expected exactly one AWS::SNS::Subscription; found {list(subs)}"
+    props = next(iter(subs.values())).get("Properties", {})
+    assert props.get("TopicArn") == topic_id, "subscription must !Ref the alert topic"
+    assert props.get("Protocol") == "email"
+    assert props.get("Endpoint") == "AlertEmail", "Endpoint must !Ref the AlertEmail parameter"
+
+
+# @spec DEPLOY-BE-051
+def test_alarm_watches_http_api_5xx_on_default_stage(alarm, http_api):
+    api_id, _ = http_api
+    assert alarm.get("Namespace") == "AWS/ApiGateway"
+    assert alarm.get("MetricName") == "5xx"
+    dims = {d["Name"]: d["Value"] for d in alarm.get("Dimensions", [])}
+    assert dims == {"ApiId": api_id, "Stage": "$default"}, dims
+
+
+# @spec DEPLOY-BE-052
+def test_alarm_fires_on_any_5xx_in_five_minutes(alarm):
+    assert alarm.get("Statistic") == "Sum"
+    assert int(alarm.get("Period")) == 300
+    assert int(alarm.get("EvaluationPeriods")) == 1
+    assert float(alarm.get("Threshold")) == 1
+    assert alarm.get("ComparisonOperator") == "GreaterThanOrEqualToThreshold"
+
+
+# @spec DEPLOY-BE-053
+def test_alarm_treats_missing_data_as_not_breaching(alarm):
+    assert alarm.get("TreatMissingData") == "notBreaching"
+
+
+# @spec DEPLOY-BE-054
+def test_alarm_notifies_topic_on_alarm_and_ok(alarm, alert_topic):
+    topic_id, _ = alert_topic
+    assert alarm.get("AlarmActions") == [topic_id]
+    assert alarm.get("OKActions") == [topic_id]
+
+
+# @spec DEPLOY-BE-055
+def test_alarm_description_points_to_logs_and_request_id(alarm):
+    desc = alarm.get("AlarmDescription") or ""
+    assert "/aws/lambda/phenotype-inference-" in desc, desc
+    assert "apigw-requestid" in desc, desc
+
+
+# @spec DEPLOY-BE-014
+def test_template_declares_alerting_resources(resources):
+    for type_name in ("AWS::SNS::Topic", "AWS::SNS::Subscription", "AWS::CloudWatch::Alarm"):
+        assert _resources_of_type(resources, type_name), f"template.yaml must declare {type_name}"
