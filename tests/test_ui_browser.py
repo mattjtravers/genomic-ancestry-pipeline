@@ -31,11 +31,20 @@ SAMPLES = REPO / "samples"
 LIVE_RESULT = json.loads((SAMPLES / "sample_snp_2.result.json").read_text())
 PRECOMPUTED_1 = json.loads((SAMPLES / "sample_snp_1.result.json").read_text())
 
-# Display form per UI-UI-011/060: full 1000 Genomes name, then the code in parentheses.
-YRI_DISPLAY = "Yoruba in Ibadan, Nigeria (YRI)"
-CHB_DISPLAY = "Han Chinese in Beijing, China (CHB)"
-assert PRECOMPUTED_1["predicted_phenotype"] == "YRI"
-assert LIVE_RESULT["predicted_phenotype"] == "CHB"
+# Full 1000 Genomes names, read from the site's own table (one source of names).
+POPULATION_NAMES = dict(re.findall(r'^\s*([A-Z]{3}): "([^"]*)",?\s*$',
+                                   (REPO / "site" / "populations.js").read_text(), re.MULTILINE))
+
+
+def _display(code: str) -> str:
+    """Display form per UI-UI-011/060: full name, then the code in parentheses."""
+    return f"{POPULATION_NAMES[code]} ({code})"
+
+
+# The committed samples are whatever held-out individuals were extracted, so expected
+# displays derive from their results rather than naming populations.
+PRECOMPUTED_1_DISPLAY = _display(PRECOMPUTED_1["predicted_phenotype"])
+LIVE_DISPLAY = _display(LIVE_RESULT["predicted_phenotype"])
 
 GENERIC = "The prediction request failed — please try again."
 UNAVAILABLE = "The prediction service is starting up or unavailable — please try again in a moment."
@@ -550,7 +559,7 @@ def test_selecting_sample_renders_precomputed_result_without_api_call(site):
     page = site.open()
     _select_sample(page, "Sample SNP 1")
     expect(page.locator("#result-source")).to_have_text("Precomputed result for Sample SNP 1")
-    expect(page.locator("#result-phenotype")).to_have_text(YRI_DISPLAY)
+    expect(page.locator("#result-phenotype")).to_have_text(PRECOMPUTED_1_DISPLAY)
     assert site.api_calls("/predict") == []
     shown = site.events("precomputed_result_rendered")
     assert shown and shown[0]["level"] == "INFO" and shown[0]["sample"] == "Sample SNP 1"
@@ -609,7 +618,7 @@ def test_result_shows_label_rounded_confidence_and_progress(site):
     page = site.open()
     _upload(page)
     page.click("#run-button")
-    expect(page.locator("#result-phenotype")).to_have_text(CHB_DISPLAY)
+    expect(page.locator("#result-phenotype")).to_have_text(LIVE_DISPLAY)
     expect(page.locator("#result-confidence")).to_have_text("83%")
     expect(page.locator("#result-confidence-bar")).to_have_attribute("value", "83")
 
@@ -913,9 +922,14 @@ def test_live_result_from_page_model_shows_no_version_note(site):
     expect(page.locator("#result-version-note")).to_be_hidden()
 
 
+def _synthetic_samples(site) -> Path:
+    return write_samples(site.tmp / "synthetic-samples", numbers=(1,), version=PAGE_VERSION,
+                         result_for=lambda n: PRECOMPUTED_1)
+
+
 # @spec UI-UI-073
 def test_synthetic_sample_result_is_labelled(site):
-    page = site.open()
+    page = site.open(samples=_synthetic_samples(site))
     _select_sample(page, "Sample SNP 1")
     expect(page.locator("#result-provenance")).to_have_text(SYNTHETIC_NOTE)
 
@@ -926,7 +940,7 @@ def test_synthetic_label_also_on_live_fallback(site):
     page.route(f"{site.origin}/samples/sample_snp_1.result.json",
                lambda route: route.fulfill(status=404, body="not found"))
     site.predict_response = {"status": 200, "json": _live()}
-    site.open()
+    site.open(samples=_synthetic_samples(site))
     _select_sample(page, "Sample SNP 1")
     expect(page.locator("#result-source")).to_have_text("Live prediction")
     expect(page.locator("#result-provenance")).to_have_text(SYNTHETIC_NOTE)
