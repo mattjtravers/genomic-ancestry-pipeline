@@ -30,7 +30,7 @@ K-fold cross-validation with **k=5** (configurable), over the training split onl
 4. Computes per-class F1-score and a confusion matrix from those predictions, and records them
 5. Records each validation sample's probabilities as its out-of-fold prediction
 
-Because the folds partition the training split, every training-split sample receives exactly one out-of-fold prediction, from the one fold model that did not train on it. When cross-validation cannot run (some class has fewer than 2 training samples), there are no out-of-fold predictions: training logs a warning and writes no `oof_predictions.json`, rather than an empty file that would look like a result. No test-split row is passed to any model, for fitting, early stopping or prediction, at any point during cross-validation.
+Because the folds partition the training split, every training-split sample receives exactly one out-of-fold prediction, from the one fold model that did not train on it. When cross-validation cannot run (some class present in the training split has fewer than 2 samples there), there are no out-of-fold predictions: training logs a warning and writes no `oof_predictions.json`, rather than an empty file that would look like a result. No test-split row is passed to any model, for fitting, early stopping or prediction, at any point during cross-validation.
 
 Final reported metrics are the mean and standard deviation across all folds.
 

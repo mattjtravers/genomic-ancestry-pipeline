@@ -136,17 +136,79 @@ class AggregateMetrics(BaseModel):
     confusion_matrix_mean: list[list[float]]
 
 
+class CalibrationBin(BaseModel):
+    """One equal-width confidence bin of the held-out test-set calibration."""
+
+    lower: float  # inclusive lower edge
+    upper: float  # exclusive upper edge (inclusive for the last bin)
+    count: int
+    mean_confidence: float | None  # None when count is 0
+    accuracy: float | None  # None when count is 0
+
+
+class Calibration(BaseModel):
+    """Held-out test-set calibration: 10 confidence bins and expected calibration error."""
+
+    ece: float
+    bins: list[CalibrationBin]
+
+
+# @spec TRAIN-DATA-007
 class TestSetMetrics(BaseModel):
     """Held-out test set metrics computed once on the final retrained model."""
+
+    __test__ = False  # not a pytest test class, despite the name
 
     f1_per_class: dict[str, float]
     f1_macro: float
     confusion_matrix: list[list[int]]
+    calibration: Calibration | None = None  # absent in reports from before it was recorded
 
 
 class EvaluationReport(BaseModel):
     """Full evaluation report: per-fold CV results, aggregate metrics, and test set metrics."""
 
+    model_artifact_version: str | None = None  # "models/{run_id}/"; absent in older reports
     folds: list[FoldResult]
     aggregate: AggregateMetrics
     test_set: TestSetMetrics | None = None
+
+
+class SamplePrediction(BaseModel):
+    """One sample's class probabilities, indexed by label-encoder class."""
+
+    sample_id: str
+    population: str  # true population code
+    probabilities: list[float]
+
+
+class OofSamplePrediction(SamplePrediction):
+    """An out-of-fold prediction: a training sample scored by the fold that validated it."""
+
+    fold: int  # FoldResult.fold_index of that fold
+
+
+# @spec TRAIN-DATA-005
+class TestPredictions(BaseModel):
+    """Contents of ``test_predictions.json``: the final model on every held-out test sample."""
+
+    __test__ = False  # not a pytest test class, despite the name
+
+    model_artifact_version: str | None = None  # set by the training entry point
+    predictions: list[SamplePrediction]
+
+
+# @spec TRAIN-DATA-006
+class OofPredictions(BaseModel):
+    """Contents of ``oof_predictions.json``: out-of-fold predictions for the training split."""
+
+    model_artifact_version: str | None = None
+    predictions: list[OofSamplePrediction]
+
+
+@dataclass
+class TrainingPredictions:
+    """Per-sample probabilities from one training run; ``oof`` is None when CV did not run."""
+
+    test: TestPredictions
+    oof: OofPredictions | None

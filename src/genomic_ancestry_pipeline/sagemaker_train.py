@@ -29,7 +29,7 @@ configure_logging(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-# @spec TRAIN-BE-001, DEPLOY-BE-024
+# @spec TRAIN-BE-001, DEPLOY-BE-024, TRAIN-PROC-016
 def main() -> None:
     bucket = os.environ["PHENO_S3_BUCKET"]
     run_id = os.environ["MODEL_RUN_ID"]
@@ -66,9 +66,17 @@ def main() -> None:
     )
     label_encoder: dict[int, str] = {idx: lbl for idx, lbl in enumerate(unique_labels)}
 
-    booster, evaluation_report = train(
-        feature_matrix, k_folds=k_folds, random_state=random_state
+    booster, evaluation_report, predictions = train(
+        feature_matrix, label_encoder=label_encoder, k_folds=k_folds, random_state=random_state
     )
+
+    # Stamp every evaluation output with the bundle it belongs to, so a copied file
+    # still says which model it describes.
+    version = f"models/{run_id}/"
+    evaluation_report.model_artifact_version = version
+    predictions.test.model_artifact_version = version
+    if predictions.oof is not None:
+        predictions.oof.model_artifact_version = version
 
     save_artifact(
         booster=booster,
@@ -78,6 +86,8 @@ def main() -> None:
         evaluation_report=evaluation_report,
         bucket=bucket,
         run_id=run_id,
+        test_predictions=predictions.test,
+        oof_predictions=predictions.oof,
     )
 
     logger.info("sagemaker_train complete [bucket=%s run_id=%s]", bucket, run_id)

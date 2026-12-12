@@ -70,8 +70,10 @@ def test_each_fold_uses_early_stopping(feature_matrix):
 
         train(feature_matrix, label_encoder=LABELS, early_stopping_rounds=20)
 
-        init_kwargs = mock_xgb.XGBClassifier.call_args[1]
-        assert init_kwargs.get("early_stopping_rounds") == 20
+        # Every classifier but the last is a fold model; the last is the final retrain.
+        fold_calls = mock_xgb.XGBClassifier.call_args_list[:-1]
+        assert fold_calls
+        assert all(c.kwargs.get("early_stopping_rounds") == 20 for c in fold_calls)
 
 
 # @spec TRAIN-PROC-004

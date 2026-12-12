@@ -195,6 +195,7 @@ No EARS specs are written for this until it is scheduled.
 2. Threshold for "poor" calibration that triggers a temperature-scaling proposal. The working figure is ECE above 0.05, or any bin with at least 10 samples whose gap exceeds 0.10. To be confirmed when the first calibration measurement exists.
 3. Temperature scaling, fit on out-of-fold CV probabilities (`oof_predictions.json`, `docs/llds/04_model-training.md § Model Artifact`). Proposed only if calibration is poor; requires approval before implementation.
 4. Checking `--from-dir` inputs against `--run-id`: when `evaluation_report.json` carries `model_artifact_version`, the script could require it to equal `models/{run_id}/` and fail otherwise. Not yet specified.
+5. Parsing `test_set.calibration` through training's `models.Calibration` model first, then applying the checks only reporting needs (contiguous equal-width bins covering [0, 1], counts summing to the test-set total), so the calibration shape is defined in one place (`docs/llds/04_model-training.md § Final Test-Set Evaluation`) rather than restated in this script's validation.
 
 ## References
 

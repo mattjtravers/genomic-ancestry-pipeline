@@ -50,26 +50,24 @@ BEST_ITERATIONS = [8, 9, 11]  # per fold (k = 3); trees = best_iteration + 1 →
 
 
 def _matrix(train_per_class=(N_TRAIN_PER_CLASS,) * 3, test_rows=TEST_ROWS) -> FeatureMatrix:
-    """Training rows first per class, test rows interleaved, so sample order is mixed."""
-    rows = []  # (class, split)
+    """Training rows per class plus the scripted test rows, interleaved so splits alternate."""
+    rows = []  # (class, split, scripted test probabilities or None)
     for c, n in enumerate(train_per_class):
-        rows += [(c, "train")] * n
-    rows += [(c, "test") for c, _ in test_rows]
+        rows += [(c, "train", None)] * n
+    rows += [(c, "test", probs) for c, probs in test_rows]
     order = list(range(len(rows)))
-    order = order[::2] + order[1::2]  # interleave so splits alternate in sample order
+    order = order[::2] + order[1::2]
+    rows = [rows[i] for i in order]
     rng = np.random.default_rng(0)
-    X = np.column_stack([np.arange(len(order), dtype=float),
-                         rng.normal(size=(len(order), 4))])
-    y = np.array([rows[i][0] for i in order])
-    splits = [rows[i][1] for i in order]
+    X = np.column_stack([np.arange(len(rows), dtype=float), rng.normal(size=(len(rows), 4))])
     registry = FeatureRegistry(features=[
         FeatureEntry(column_index=i, variant_id=f"15_{i}_A_G", chrom="15", pos=i, ref="A",
                      alt="G", maf=0.25) for i in range(X.shape[1])])
-    fm = FeatureMatrix(X=X, y=y, sample_ids=[f"S{i:03d}" for i in range(len(order))],
-                       splits=splits, registry=registry)
-    # Map each test sample (by row number) to its scripted probabilities.
-    test_ids = [i for i, s in enumerate(splits) if s == "test"]
-    fm._test_probs = dict(zip(test_ids, (p for _, p in test_rows), strict=True))
+    fm = FeatureMatrix(X=X, y=np.array([c for c, _, _ in rows]),
+                       sample_ids=[f"S{i:03d}" for i in range(len(rows))],
+                       splits=[s for _, s, _ in rows], registry=registry)
+    # Each test sample's (by row number) scripted probabilities.
+    fm._test_probs = {i: probs for i, (_, s, probs) in enumerate(rows) if s == "test"}
     return fm
 
 
@@ -118,7 +116,10 @@ class Recorder:
                         out.append(rec.matrix._test_probs[r])
                     else:
                         out.append(_fold_probs(self.index, r))
-                return np.array(out, dtype=float)
+                try:
+                    return np.array(out, dtype=float)
+                except ValueError:  # rows of different lengths
+                    return out
 
             def predict(self, X):
                 rows = X[:, 0].astype(int).tolist()
