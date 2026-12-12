@@ -932,6 +932,36 @@ def test_synthetic_label_also_on_live_fallback(site):
     expect(page.locator("#result-provenance")).to_have_text(SYNTHETIC_NOTE)
 
 
+HELDOUT_NOTE = ("Real 1000 Genomes individual HG00512, held out from training. "
+                "True population: Southern Han Chinese (CHS).")
+
+
+def _heldout_samples(site) -> Path:
+    provenance = {"sample_snp_1.vcf": {"kind": "1000genomes-heldout", "individual": "HG00512",
+                                       "population": "CHS", "held_out_from": PAGE_VERSION}}
+    return write_samples(site.tmp / "heldout-samples", numbers=(1,), version=PAGE_VERSION,
+                         result_for=lambda n: PRECOMPUTED_1, provenance=provenance)
+
+
+# @spec UI-UI-102
+def test_heldout_sample_result_names_individual_and_true_population(site):
+    page = site.open(samples=_heldout_samples(site))
+    _select_sample(page, "Sample SNP 1")
+    expect(page.locator("#result-provenance")).to_have_text(HELDOUT_NOTE)
+
+
+# @spec UI-UI-102
+def test_heldout_note_also_on_live_fallback(site):
+    page = site.page
+    page.route(f"{site.origin}/samples/sample_snp_1.result.json",
+               lambda route: route.fulfill(status=404, body="not found"))
+    site.predict_response = {"status": 200, "json": _live()}
+    site.open(samples=_heldout_samples(site))
+    _select_sample(page, "Sample SNP 1")
+    expect(page.locator("#result-source")).to_have_text("Live prediction")
+    expect(page.locator("#result-provenance")).to_have_text(HELDOUT_NOTE)
+
+
 # @spec UI-UI-073
 def test_uploaded_result_has_no_provenance_label(site):
     page = _show_live(site, _live())

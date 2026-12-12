@@ -263,3 +263,31 @@ def test_sample_without_provenance_fails_the_build(tmp_path, problem):
     assert proc.returncode != 0
     assert ("sample_snp_10.vcf" if problem == "no-entry" else "sample_snp_1.vcf") in proc.stderr
     assert not out.exists()
+
+
+# @spec UI-UI-103
+def test_heldout_sample_from_another_model_fails_the_build(tmp_path):
+    out = tmp_path / "site"
+    provenance = {
+        "sample_snp_1.vcf": {"kind": "synthetic"},
+        "sample_snp_2.vcf": {"kind": "1000genomes-heldout", "individual": "HG00512",
+                             "population": "CHS", "held_out_from": "models/older-run/"},
+    }
+    samples = _samples(tmp_path, numbers=(1, 2), provenance=provenance)
+    proc = _assemble(out, samples)
+    assert proc.returncode != 0
+    for token in ("sample_snp_2.vcf", "models/older-run/", VERSION):
+        assert token in proc.stderr, token
+    assert not out.exists()
+
+
+# @spec UI-UI-103
+def test_heldout_sample_from_the_evaluated_model_builds(tmp_path):
+    out = tmp_path / "site"
+    provenance = {
+        "sample_snp_1.vcf": {"kind": "1000genomes-heldout", "individual": "HG00512",
+                             "population": "CHS", "held_out_from": VERSION},
+    }
+    samples = _samples(tmp_path, numbers=(1,), provenance=provenance)
+    proc = _assemble(out, samples)
+    assert proc.returncode == 0, proc.stderr
