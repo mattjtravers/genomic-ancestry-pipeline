@@ -17,7 +17,10 @@ PNG_1PX = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
 
-VERSION = "models/20260520-3c1123/"
+# The committed evaluation's model version, so fixtures agree with the committed
+# samples and reports whichever model they describe.
+VERSION = json.loads((REPO / "reports" / "evaluation" / "evaluation.json").read_text())[
+    "model_artifact_version"]
 
 CALIBRATION = {
     "ece": 0.11,

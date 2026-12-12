@@ -1,20 +1,20 @@
 {
   "sample_snp_1.vcf": {
     "kind": "1000genomes-heldout",
-    "individual": "HG03247",
-    "population": "GWD",
-    "held_out_from": "models/20260520-3c1123/"
+    "individual": "HG01197",
+    "population": "PUR",
+    "held_out_from": "models/20261212-71985f/"
   },
   "sample_snp_2.vcf": {
     "kind": "1000genomes-heldout",
-    "individual": "NA20536",
-    "population": "TSI",
-    "held_out_from": "models/20260520-3c1123/"
+    "individual": "HG01889",
+    "population": "ACB",
+    "held_out_from": "models/20261212-71985f/"
   },
   "sample_snp_3.vcf": {
     "kind": "1000genomes-heldout",
-    "individual": "HG03006",
-    "population": "BEB",
-    "held_out_from": "models/20260520-3c1123/"
+    "individual": "HG00556",
+    "population": "CHS",
+    "held_out_from": "models/20261212-71985f/"
   }
 }

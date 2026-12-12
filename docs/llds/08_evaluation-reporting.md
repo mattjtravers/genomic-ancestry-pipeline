@@ -172,6 +172,14 @@ Out-of-fold scores come from the fold models, not the final all-data model. The 
 
 No EARS specs are written for this until it is scheduled.
 
+## Measured Calibration
+
+Calibration was first recorded for `models/20261212-71985f/` (502 test samples). The model is over-confident almost everywhere: test ECE is 0.115, and the bins from 50% to 80% confidence have gaps of +0.17, +0.25 and +0.21 (for example, predictions made at about 65% confidence are right about 40% of the time). It is published as measured, with the reliability diagram and the interpretive sentence beside the figures (HLD tenet: put the caveat next to the figure), rather than corrected first.
+
+An offline analysis of the saved predictions estimated what temperature scaling would achieve. One temperature fitted by minimising log loss on the 2,002 out-of-fold rows is T = 1.07. Applied to the test predictions, it lowers ECE from 0.115 to 0.092 and mean confidence from 0.473 to 0.446, with accuracy unchanged (scaling never changes the most probable population).
+
+The improvement is small because out-of-fold predictions are less over-confident than the deployed model: out-of-fold ECE is 0.086, against 0.115 on the test split. The deployed model is retrained on all training data with the folds' mean tree count, so it is sharper than the fold models that produced the out-of-fold predictions, and a temperature fitted on those predictions under-corrects it. Open Questions 3 and 6 follow from this.
+
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |
@@ -187,15 +195,17 @@ No EARS specs are written for this until it is scheduled.
 | Population order | Super-population, then code | Label-encoder (alphabetical) order | Alphabetical order scatters related populations, so within-super-population confusion is invisible. |
 | Missing calibration | Publish everything else and say calibration is not measured | Fail; omit silently | The current model predates calibration recording and must be publishable without a retrain. Saying so, rather than omitting it, follows the caveat tenet. |
 | Calibration sentence | Fixed rule over bins with ≥ 10 samples | Hand-written per model | A rule keeps the sentence consistent with the diagram and reproducible. The 10-sample floor keeps near-empty bins from driving the claim. |
+| Data for fitting a calibration correction | Out-of-fold probabilities (`oof_predictions.json`) | Part of the held-out test split | Fitting on test samples spends them: the samples used to fit a correction can no longer give an unbiased measure of it, and the per-population test support (12 to 23 samples) is already the minimum that makes per-population figures readable. Out-of-fold probabilities cost nothing extra; their mismatch with the deployed model is addressed by Open Question 6, not by borrowing test data. |
 
 ## Open Questions & Future Decisions
 
 ### Deferred
 1. Split-conformal prediction sets — see § Deferred: Split-Conformal Prediction Sets.
-2. Threshold for "poor" calibration that triggers a temperature-scaling proposal. The working figure is ECE above 0.05, or any bin with at least 10 samples whose gap exceeds 0.10. To be confirmed when the first calibration measurement exists.
-3. Temperature scaling, fit on out-of-fold CV probabilities (`oof_predictions.json`, `docs/llds/04_model-training.md § Model Artifact`). Proposed only if calibration is poor; requires approval before implementation.
+2. Threshold for "poor" calibration. The working figure is ECE above 0.05, or any bin with at least 10 samples whose gap exceeds 0.10. The first measured model, `models/20261212-71985f/`, exceeds both (§ Measured Calibration), so the threshold has not yet had to separate a borderline case.
+3. Temperature scaling fitted on out-of-fold probabilities (`oof_predictions.json`). Divide every log-probability by one fitted temperature T before the softmax, at inference (a single scalar in the bundle; one multiplication per class, within the inference-path tenet). Expected effect on `models/20261212-71985f/`: test ECE 0.115 → 0.092, mean confidence 0.473 → 0.446, accuracy unchanged. Cost: no retrain (T is fitted offline from the saved predictions), but a change across segments 04 (or an offline fitting script), 05 (applying T and recording it in `PredictionResult`), 07 and 08 (reporting calibrated and raw figures). It under-corrects for the reason in § Measured Calibration, so on its own it does not reach the 0.05 threshold.
 4. Checking `--from-dir` inputs against `--run-id`: when `evaluation_report.json` carries `model_artifact_version`, the script could require it to equal `models/{run_id}/` and fail otherwise. Not yet specified.
 5. Parsing `test_set.calibration` through training's `models.Calibration` model first, then applying the checks only reporting needs (contiguous equal-width bins covering [0, 1], counts summing to the test-set total), so the calibration shape is defined in one place (`docs/llds/04_model-training.md § Final Test-Set Evaluation`) rather than restated in this script's validation.
+6. Deploying the average of the fold models, so out-of-fold predictions represent the deployed model. Training would ship the k fold models and inference would average their probabilities, instead of retraining one final model on all training data. Out-of-fold predictions would then come from the same models that serve predictions, so a temperature (or conformal threshold) fitted on them would transfer to the deployed model. This is the principled fix for the mismatch. Cost: about 5× the model evaluation per request (one per fold, with k = 5), plus SHAP attribution across the ensemble, a larger bundle, and one retrain. It would need checking against the Lambda's cold-start and 29-second limits (`docs/llds/06_deployment.md`).
 
 ## References
 
