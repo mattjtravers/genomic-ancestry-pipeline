@@ -10,8 +10,16 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+from genomic_ancestry_pipeline import models
 from genomic_ancestry_pipeline.models import EvaluationReport
 from genomic_ancestry_pipeline.training import save_artifact, train
+
+LABELS = {0: "CEU", 1: "CHB", 2: "YRI"}
+
+
+def _uniform(X):
+    """predict_proba stand-in: one uniform row per input row."""
+    return np.full((len(X), 3), 1 / 3)
 
 # ── Training protocol ──────────────────────────────────────────────────────────
 
@@ -26,10 +34,10 @@ def test_training_uses_training_split_samples_only(feature_matrix):
         mock_clf = MagicMock()
         mock_xgb.XGBClassifier.return_value = mock_clf
         mock_clf.fit.return_value = mock_clf
-        mock_clf.predict_proba.return_value = np.full((len(train_indices), 3), 1 / 3)
+        mock_clf.predict_proba.side_effect = _uniform
         mock_clf.best_iteration = 50
 
-        train(feature_matrix)
+        train(feature_matrix, label_encoder=LABELS)
 
         # Verify fit() was called with only training rows
         fit_call_X = mock_clf.fit.call_args[0][0]
@@ -44,7 +52,7 @@ def test_cross_validation_uses_configurable_k(feature_matrix):
          patch("genomic_ancestry_pipeline.training.StratifiedKFold") as mock_kfold:
         mock_kfold.return_value.split.return_value = iter([])
         try:
-            train(feature_matrix, k_folds=3)
+            train(feature_matrix, label_encoder=LABELS, k_folds=3)
         except Exception:
             pass  # may fail downstream; we just need to check KFold call
         mock_kfold.assert_called_once_with(n_splits=3, shuffle=True, random_state=42)
@@ -58,9 +66,9 @@ def test_each_fold_uses_early_stopping(feature_matrix):
         mock_xgb.XGBClassifier.return_value = mock_clf
         mock_clf.fit.return_value = mock_clf
         mock_clf.best_iteration = 30
-        mock_clf.predict_proba.return_value = np.full((2, 3), 1 / 3)
+        mock_clf.predict_proba.side_effect = _uniform
 
-        train(feature_matrix, early_stopping_rounds=20)
+        train(feature_matrix, label_encoder=LABELS, early_stopping_rounds=20)
 
         init_kwargs = mock_xgb.XGBClassifier.call_args[1]
         assert init_kwargs.get("early_stopping_rounds") == 20
@@ -76,9 +84,9 @@ def test_final_model_retrained_on_all_training_samples(feature_matrix):
         mock_xgb.XGBClassifier.return_value = mock_clf
         mock_clf.fit.return_value = mock_clf
         mock_clf.best_iteration = 50
-        mock_clf.predict_proba.return_value = np.full((train_count, 3), 1 / 3)
+        mock_clf.predict_proba.side_effect = _uniform
 
-        train(feature_matrix)
+        train(feature_matrix, label_encoder=LABELS)
 
         # The last fit() call must use all training samples
         last_fit_X = mock_clf.fit.call_args_list[-1][0][0]
@@ -96,9 +104,9 @@ def test_evaluation_report_contains_per_fold_f1_and_confusion_matrix(feature_mat
         mock_xgb.XGBClassifier.return_value = mock_clf
         mock_clf.fit.return_value = mock_clf
         mock_clf.best_iteration = 50
-        mock_clf.predict_proba.return_value = np.eye(3)[:2]  # 2 val samples
+        mock_clf.predict_proba.side_effect = _uniform
 
-        _, report = train(feature_matrix, k_folds=2)
+        _, report, _ = train(feature_matrix, label_encoder=LABELS, k_folds=2)
 
     assert len(report.folds) == 2
     for fold in report.folds:
@@ -115,39 +123,33 @@ def test_aggregate_metrics_contain_macro_f1_mean_and_std(feature_matrix):
         mock_xgb.XGBClassifier.return_value = mock_clf
         mock_clf.fit.return_value = mock_clf
         mock_clf.best_iteration = 50
-        mock_clf.predict_proba.return_value = np.eye(3)[:2]
+        mock_clf.predict_proba.side_effect = _uniform
 
-        _, report = train(feature_matrix, k_folds=2)
+        _, report, _ = train(feature_matrix, label_encoder=LABELS, k_folds=2)
 
     assert isinstance(report.aggregate.f1_macro_mean, float)
     assert isinstance(report.aggregate.f1_macro_std, float)
 
 
-# @spec TRAIN-PROC-007, TRAIN-PROC-008
-def test_test_set_evaluated_once_after_final_training(feature_matrix):
-    """Test split is evaluated exactly once after final retraining, stored in report.test_set."""
-    test_indices = [i for i, s in enumerate(feature_matrix.splits) if s == "test"]
+# @spec TRAIN-PROC-008
+def test_test_set_metrics_reported_separately(feature_matrix):
+    """Test-set metrics are stored in report.test_set, separate from the fold results.
 
+    That no test-split row reaches a model before the single test evaluation
+    (TRAIN-PROC-007) is checked row by row in test_training_outputs.py.
+    """
     with patch("genomic_ancestry_pipeline.training.xgb") as mock_xgb:
         mock_clf = MagicMock()
         mock_xgb.XGBClassifier.return_value = mock_clf
         mock_clf.fit.return_value = mock_clf
         mock_clf.best_iteration = 50
-        mock_clf.predict_proba.return_value = np.full((max(len(test_indices), 2), 3), 1 / 3)
+        mock_clf.predict_proba.side_effect = _uniform
 
-        _, report = train(feature_matrix)
+        _, report, _ = train(feature_matrix, label_encoder=LABELS)
 
     assert report.test_set is not None, "EvaluationReport must have a test_set section"
     assert isinstance(report.test_set.f1_macro, float)
     assert isinstance(report.test_set.confusion_matrix, list)
-
-    # Verify test data was not accessed during CV by counting predict_proba calls
-    # on test-split rows — there should be exactly one batch matching len(test_indices)
-    test_size_calls = [
-        c for c in mock_clf.predict_proba.call_args_list
-        if c[0][0].shape[0] == len(test_indices)
-    ]
-    assert len(test_size_calls) == 1, "Test split must be evaluated exactly once"
 
 
 # ── Model artifact ─────────────────────────────────────────────────────────────
@@ -177,6 +179,7 @@ def test_save_artifact_writes_required_files_to_s3(feature_registry):
             evaluation_report=report,
             bucket="my-bucket",
             run_id="20240115-a3f2c1",
+            test_predictions=models.TestPredictions(predictions=[]),
         )
 
     all_keys = [str(c) for c in mock_s3.put_object.call_args_list]
@@ -213,6 +216,7 @@ def test_label_encoder_maps_int_indices_to_population_strings(feature_registry):
             evaluation_report=report,
             bucket="my-bucket",
             run_id="20240115-a3f2c1",
+            test_predictions=models.TestPredictions(predictions=[]),
         )
 
     if captured.get("body"):
@@ -240,6 +244,7 @@ def test_artifact_bundle_is_self_contained(feature_registry):
             evaluation_report=report,
             bucket="my-bucket",
             run_id="20240115-a3f2c1",
+            test_predictions=models.TestPredictions(predictions=[]),
         )
 
     # The four non-model files must be present: registry, medians, label_encoder, report.

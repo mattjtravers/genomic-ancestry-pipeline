@@ -88,7 +88,7 @@ TestSetMetrics
 - Each bin records its `lower` and `upper` edges, `count`, `mean_confidence` (mean confidence of its samples) and `accuracy` (fraction of its samples that are correct). The last two are null for an empty bin.
 - `ece` (expected calibration error) is the count-weighted mean gap between accuracy and confidence: `Σ (count / n) · |accuracy − mean_confidence|` over non-empty bins, where `n` is the number of test samples.
 
-Every probability row, out-of-fold or test, must have one value per class and sum to 1 within 1e-6; otherwise training stops with an error naming the split and sample. Rows are never renormalized: a row that does not sum to 1 means the model's objective is not what training assumes, and rescaling would hide that.
+Every probability row, out-of-fold or test, must have one value per class, every value finite and within [0, 1], and sum to 1 within 1e-6; otherwise training stops with an error naming the split and sample. Rows are never renormalized: a row that does not sum to 1 means the model's objective is not what training assumes, and rescaling would hide that.
 
 Ten bins is the usual choice for reliability diagrams. With about 500 test samples, the bins holding most predictions have enough samples to read, while the 08 reporting rule ignores bins with fewer than 10 samples. Because the saved test probabilities keep every sample, a different binning can be computed later without retraining.
 
@@ -130,6 +130,8 @@ OofSamplePrediction (SamplePrediction plus)
   fold: int                            # index of the CV fold whose model predicted it
 ```
 
+The prediction files are uploaded before the five inference files. Uploads happen one file at a time, so a failure part-way leaves a partial bundle; with this order, any bundle complete enough to pass the Lambda's completeness check (`docs/llds/06_deployment.md`) also has its prediction files.
+
 Recording `sample_id` names the individuals in each split. They are public 1000 Genomes identifiers, and naming them lets later tools check test-split membership directly rather than by reproducing the confusion matrix.
 
 ## Decisions & Alternatives
@@ -154,7 +156,8 @@ Recording `sample_id` names the individuals in each split. They are public 1000 
 
 ### Deferred
 1. Hyperparameter optimisation — manual defaults are sufficient for the SDD demo; HPO via SageMaker Experiments can be added later
-2. Calibration correction (temperature scaling fitted on `oof_predictions.json`) — proposed only if measured calibration is poor; see `docs/llds/08_evaluation-reporting.md § Open Questions`
+2. Reporting when cross-validation cannot run. If some class has fewer than 2 training samples, no folds run, and the report's aggregate CV macro F1 is 0.0 ± 0.0, which Evaluation Reporting would publish as if measured. It cannot occur with the 1000 Genomes cohorts under the per-population split (the smallest class keeps dozens of training samples). Making the aggregate fields absent in that case, and having reporting say so, is left until a dataset needs it.
+3. Calibration correction (temperature scaling fitted on `oof_predictions.json`) — proposed only if measured calibration is poor; see `docs/llds/08_evaluation-reporting.md § Open Questions`
 
 ## References
 
