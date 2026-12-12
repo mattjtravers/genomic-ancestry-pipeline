@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 
 import numpy as np
 
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 # @spec PREP-PROC-001, PREP-PROC-002, PREP-PROC-003, PREP-PROC-004, PREP-PROC-005,
 # @spec PREP-PROC-006, PREP-PROC-007, PREP-PROC-008, PREP-PROC-009,
-# @spec PREP-PROC-010, PREP-PROC-011, PREP-DATA-001, PREP-DATA-002
+# @spec PREP-PROC-010, PREP-PROC-011, PREP-PROC-014, PREP-DATA-001, PREP-DATA-002
 def preprocess(
     dataset: RawSnpDataset,
     random_state: int = 42,
@@ -90,75 +91,57 @@ def preprocess(
     return result
 
 
+# @spec PREP-PROC-002, PREP-PROC-012, PREP-PROC-013, PREP-PROC-014
 def _stratified_split(
     samples: list[str],
     labels: dict[str, str],
     test_size: float,
     random_state: int,
 ) -> dict[str, str]:
-    """Custom stratified split that handles small classes sklearn refuses (n_test < n_classes).
+    """Split each population proportionally into train and test.
 
-    Sklearn's StratifiedShuffleSplit errors when the test fold cannot represent every class.
-    Population label classes here can be small (e.g., 2 samples for a minority class), so
-    the split prioritizes small classes for test representation and distributes leftover
-    slots to the largest classes.
+    A population of ``n`` samples puts ``round_half_up(test_size × n)`` of them in
+    the test split, raised to 1 and lowered to ``n − 1`` so it appears in both
+    splits; a single-sample population goes entirely to training. Which samples
+    go to test is chosen by shuffling each population's samples (sorted first, so
+    the input order does not matter) with a generator seeded from
+    ``random_state``. Shared by :func:`preprocess` and held-out sample extraction.
+    See ``docs/llds/02_preprocessing.md § Train/Test Split``.
+
+    Args:
+        samples: Sample IDs to split.
+        labels: Sample ID → population label; every sample must have a non-empty one.
+        test_size: Test fraction per population, e.g. 0.2.
+        random_state: Seed for the per-population shuffles.
+
+    Returns:
+        Sample ID → ``"train"`` or ``"test"``.
+
+    Raises:
+        PreprocessingError: If a sample has no population label or an empty one.
     """
-    n_total = len(samples)
-    if n_total == 0:
-        return {}
-    n_test = max(1, int(round(n_total * test_size))) if n_total >= 2 else 0
-    n_test = min(n_test, max(0, n_total - 1))
+    unlabelled = [s for s in samples if not (labels.get(s) or "").strip()]
+    if unlabelled:
+        shown = ", ".join(unlabelled[:10]) + (" …" if len(unlabelled) > 10 else "")
+        logger.error("preprocess unlabelled samples [n=%d first=%s]",
+                     len(unlabelled), unlabelled[0])
+        raise PreprocessingError(
+            f"{len(unlabelled)} sample(s) have no population label: {shown}")
 
-    rng = np.random.default_rng(random_state)
     by_label: dict[str, list[str]] = {}
     for s in samples:
-        by_label.setdefault(labels.get(s, ""), []).append(s)
-    sorted_labels = sorted(by_label.keys())
+        by_label.setdefault(labels[s], []).append(s)
 
-    shuffled: dict[str, list[str]] = {}
-    for label in sorted_labels:
-        arr = sorted(by_label[label])
-        rng.shuffle(arr)
-        shuffled[label] = arr
-
-    test_alloc = {label: 0 for label in sorted_labels}
-    remaining = n_test
-
-    for label in sorted(sorted_labels, key=lambda label_: (len(shuffled[label_]), label_)):
-        if remaining == 0:
-            break
-        if len(shuffled[label]) >= 2:
-            test_alloc[label] = 1
-            remaining -= 1
-
-    while remaining > 0:
-        candidates = [
-            label
-            for label in sorted_labels
-            if test_alloc[label] < len(shuffled[label])
-        ]
-        if not candidates:
-            break
-        target = max(
-            candidates,
-            key=lambda label_: (
-                len(shuffled[label_]) - test_alloc[label_],
-                -test_alloc[label_],
-                label_,
-            ),
-        )
-        test_alloc[target] += 1
-        remaining -= 1
-
+    rng = np.random.default_rng(random_state)
     splits: dict[str, str] = {}
-    for label in sorted_labels:
-        k = test_alloc[label]
-        arr = shuffled[label]
-        train_slice = arr[:-k] if k > 0 else arr
-        test_slice = arr[-k:] if k > 0 else []
-        for s in train_slice:
+    for label in sorted(by_label):
+        members = sorted(by_label[label])
+        rng.shuffle(members)
+        n = len(members)
+        k = 0 if n < 2 else min(max(math.floor(test_size * n + 0.5), 1), n - 1)
+        for s in members[: n - k]:
             splits[s] = "train"
-        for s in test_slice:
+        for s in members[n - k:]:
             splits[s] = "test"
     return splits
 

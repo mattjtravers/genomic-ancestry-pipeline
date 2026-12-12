@@ -6,7 +6,11 @@ import pytest
 from pydantic import ValidationError
 
 from genomic_ancestry_pipeline.models import RawSnpDataset, RawVariant, SampleMetadata
-from genomic_ancestry_pipeline.preprocessing import PreprocessingError, preprocess
+from genomic_ancestry_pipeline.preprocessing import (
+    PreprocessingError,
+    _stratified_split,
+    preprocess,
+)
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -18,15 +22,111 @@ def _count_split(result, split_value: str) -> int:
 # ── Train / test split ─────────────────────────────────────────────────────────
 
 
+# Population sizes chosen to exercise the allocation rule: round_half_up(0.2 × n),
+# raised to 1 (n = 2), a single-sample population (n = 1), and sizes in the 1000 Genomes
+# range. Expected test counts worked by hand: 0.2 × n → 0.2, 0.4, 0.6, 1.4, 1.6, 2.4,
+# 2.6, 12.2, 19.8, 22.6.
+COUNTS = {"P001": 1, "P002": 2, "P003": 3, "P007": 7, "P008": 8, "P012": 12, "P013": 13,
+          "P061": 61, "P099": 99, "P113": 113}
+EXPECTED_TEST = {"P001": 0, "P002": 1, "P003": 1, "P007": 1, "P008": 2, "P012": 2,
+                 "P013": 3, "P061": 12, "P099": 20, "P113": 23}
+
+
+def _dataset(counts: dict[str, int], unlabelled: tuple[str, ...] = (),
+             empty: tuple[str, ...] = ()) -> RawSnpDataset:
+    """One fully observed variant; ``counts`` samples per population, plus odd ones out."""
+    labels = {f"{pop}-{i:03d}": pop for pop, n in counts.items() for i in range(n)}
+    labels.update({s: "" for s in empty})
+    samples = sorted(labels) + list(unlabelled)
+    variant = RawVariant(chrom="15", pos=1, ref="A", alt="G",
+                         genotypes={s: "0|1" for s in samples})
+    metadata = SampleMetadata(population=dict(labels), phenotype_labels=dict(labels))
+    return RawSnpDataset(samples=samples, variants=[variant], metadata=metadata)
+
+
+def _test_counts(result) -> dict[str, int]:
+    labels = result.metadata.phenotype_labels
+    counts: dict[str, int] = {}
+    for sample, part in result.sample_splits.items():
+        counts.setdefault(labels[sample], 0)
+        counts[labels[sample]] += part == "test"
+    return counts
+
+
 # @spec PREP-PROC-001
-def test_split_is_80_20(raw_dataset):
-    """preprocess() produces an 80/20 train/test split."""
-    result = preprocess(raw_dataset)
-    n = len(raw_dataset.samples)
-    n_train = _count_split(result, "train")
+def test_overall_split_is_close_to_80_20():
+    """The overall test count is the sum of per-population allocations: each is within
+    half a sample of 20% unless raised to 1 or lowered to n - 1."""
+    result = preprocess(_dataset(COUNTS))
+    n = sum(COUNTS.values())
     n_test = _count_split(result, "test")
-    assert n_train == int(n * 0.8)
-    assert n_test == n - n_train
+    assert n_test == sum(EXPECTED_TEST.values()) == 65
+    assert _count_split(result, "train") == n - n_test
+    assert abs(n_test - 0.2 * n) <= 0.5 * len(COUNTS)
+
+
+# @spec PREP-PROC-002, PREP-PROC-012
+@pytest.mark.parametrize("seed", [42, 7, 2024])
+def test_each_population_gets_its_own_rounded_share(seed):
+    assert _test_counts(preprocess(_dataset(COUNTS), random_state=seed)) == EXPECTED_TEST
+
+
+# @spec PREP-PROC-002
+def test_allocation_does_not_level_training_counts():
+    """Large populations keep proportionally more training samples (no greedy fill)."""
+    result = preprocess(_dataset({"BIG": 113, "SMALL": 61}))
+    tested = _test_counts(result)
+    train = {pop: n - tested[pop] for pop, n in {"BIG": 113, "SMALL": 61}.items()}
+    assert tested == {"BIG": 23, "SMALL": 12}
+    assert train == {"BIG": 90, "SMALL": 49}
+
+
+# @spec PREP-PROC-002, PREP-PROC-012
+def test_large_test_size_is_clamped_to_leave_one_training_sample():
+    """test_size 0.9: n=2 → 1.8 → 2, lowered to 1; n=3 → 2.7 → 3, lowered to 2;
+    n=10 → 9 = n − 1 (unclamped); n=20 → 18; n=1 → all training."""
+    result = preprocess(_dataset({"A": 2, "B": 3, "C": 10, "D": 20, "E": 1}), test_size=0.9)
+    assert _test_counts(result) == {"A": 1, "B": 2, "C": 9, "D": 18, "E": 0}
+
+
+# @spec PREP-PROC-012
+def test_single_sample_population_goes_to_train():
+    result = preprocess(_dataset({"ONE": 1, "MANY": 10}))
+    assert result.sample_splits["ONE-000"] == "train"
+    assert _test_counts(result) == {"ONE": 0, "MANY": 2}
+
+
+# @spec PREP-PROC-013
+def test_seed_changes_membership_not_counts():
+    a = preprocess(_dataset(COUNTS), random_state=1)
+    b = preprocess(_dataset(COUNTS), random_state=99)
+    assert _test_counts(a) == _test_counts(b) == EXPECTED_TEST
+    assert a.sample_splits != b.sample_splits
+
+
+# @spec PREP-PROC-013
+def test_same_inputs_and_seed_give_same_assignment():
+    assert (preprocess(_dataset(COUNTS), random_state=5).sample_splits
+            == preprocess(_dataset(COUNTS), random_state=5).sample_splits)
+
+
+# @spec PREP-PROC-014
+@pytest.mark.parametrize("labels", [{"s1": "A", "s2": "A"}, {"s1": "A", "s2": "A", "s3": ""}],
+                         ids=["missing", "empty"])
+def test_split_function_rejects_unlabelled_sample(labels):
+    """The check lives in the split function, so held-out extraction gets it too."""
+    with pytest.raises(PreprocessingError, match="s3"):
+        _stratified_split(["s1", "s2", "s3"], labels, 0.2, 42)
+
+
+# @spec PREP-PROC-014
+@pytest.mark.parametrize("problem", ["missing", "empty"])
+def test_unlabelled_sample_is_rejected(problem):
+    odd = "NOLABEL-1"
+    dataset = (_dataset({"A": 5}, unlabelled=(odd,)) if problem == "missing"
+               else _dataset({"A": 5}, empty=(odd,)))
+    with pytest.raises(PreprocessingError, match=odd):
+        preprocess(dataset)
 
 
 # @spec PREP-PROC-002
@@ -142,19 +242,22 @@ def test_imputation_medians_computed_from_training_split_only(sample_metadata):
     splits = preprocess(_dataset({s: "0|0" for s in samples}), random_state=0).sample_splits
     train = sorted(s for s in samples if splits[s] == "train")
     test = [s for s in samples if splits[s] == "test"]
-    assert len(train) % 2 == 0 and test
+    assert train and test
 
-    # Training split: half dosage 0, half dosage 2 → median 1.0.
-    # Test split: all dosage 2 → the all-sample median would be 2.0.
-    genotypes = {s: ("0|0" if k < len(train) // 2 else "1|1") for k, s in enumerate(train)}
+    # Training split: a majority at dosage 0 (any remainder at 2). Test split: all at
+    # dosage 2, which pulls the all-sample median away from the training-only one.
+    zeros = len(train) // 2 + 1
+    genotypes = {s: ("0|0" if k < zeros else "1|1") for k, s in enumerate(train)}
     genotypes.update({s: "1|1" for s in test})
-    all_sample_median = float(np.median([0 if g == "0|0" else 2 for g in genotypes.values()]))
-    assert all_sample_median != 1.0, "fixture must distinguish train-only from all-sample median"
+    dosage = {"0|0": 0, "1|1": 2}
+    train_median = float(np.median([dosage[genotypes[s]] for s in train]))
+    all_sample_median = float(np.median([dosage[g] for g in genotypes.values()]))
+    assert all_sample_median != train_median, "fixture must tell the two medians apart"
 
     result = preprocess(_dataset(genotypes), random_state=0)
 
     assert result.sample_splits == splits
-    assert result.imputation_medians["15_100_A_G"] == 1.0
+    assert result.imputation_medians["15_100_A_G"] == train_median
 
 
 # @spec PREP-PROC-005
