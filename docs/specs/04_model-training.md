@@ -16,13 +16,16 @@
 
 - [x] **TRAIN-PROC-005**: The system shall compute per-class F1-score and a confusion matrix for each cross-validation fold.
 - [ ] **TRAIN-PROC-009**: For each cross-validation fold, the system shall predict class probabilities for every sample of the fold's validation set with the fold's model, and shall take each sample's predicted class, for the fold's F1-scores and confusion matrix, as its most probable class.
-- [ ] **TRAIN-PROC-010**: The system shall record, for every training-split sample, the class probabilities predicted for it by the one cross-validation fold whose validation set contained it, together with that fold's index, as its out-of-fold prediction.
+- [ ] **TRAIN-PROC-010**: When cross-validation runs, the system shall record, for every training-split sample, the class probabilities predicted for it by the one cross-validation fold whose validation set contained it, together with that fold's index (its `FoldResult.fold_index`), as its out-of-fold prediction.
+- [ ] **TRAIN-PROC-018**: If cross-validation cannot run because some class has fewer than 2 training-split samples, then the system shall record no out-of-fold predictions, shall not write `oof_predictions.json`, and shall emit a `WARNING` log line stating that cross-validation did not run and naming the smallest class size.
 - [x] **TRAIN-PROC-006**: The system shall compute mean and standard deviation of macro F1-score across all folds and include them in the evaluation report.
 
 ## Final Test-Set Evaluation
 
 - [ ] **TRAIN-PROC-007**: After cross-validation is complete and the final model has been retrained on all training-split samples (TRAIN-PROC-004), the system shall evaluate it exactly once on the held-out test split (as defined in PREP-PROC-001), producing per-class F1-score, macro F1-score, and a confusion matrix. No test-split row shall be passed to any model, for fitting, early stopping, or prediction, during cross-validation or the final retrain.
 - [ ] **TRAIN-PROC-011**: The held-out test evaluation shall predict class probabilities for all test-split samples with the final model in a single call, and shall take each sample's predicted class, for the test-set F1-scores and confusion matrix, as its most probable class.
+- [ ] **TRAIN-PROC-017**: If any row of out-of-fold or test-set class probabilities does not have exactly one value per `label_encoder.json` class, or its values sum to a number differing from 1 by more than 1e-6, then training shall raise `TrainingError` naming the split and the sample, without renormalizing, and shall persist no artifact file.
+- [ ] **TRAIN-PROC-019**: If the feature matrix has no test-split samples, then training shall raise `TrainingError` stating that the test split is empty, and shall persist no artifact file.
 - [x] **TRAIN-PROC-008**: The test-set evaluation results shall be included in the `EvaluationReport` under a `test_set` section, separate from the cross-validation fold results.
 
 ## Calibration
@@ -30,7 +33,7 @@
 "Confidence" means a test sample's largest class probability from `TRAIN-PROC-011`; a sample is "correct" when that class is its true population.
 
 - [ ] **TRAIN-PROC-012**: The system shall record calibration in the `EvaluationReport` under `test_set.calibration`, as an object with `ece` and `bins`, computed from the held-out test-set probabilities of `TRAIN-PROC-011`.
-- [ ] **TRAIN-PROC-013**: The calibration shall have 10 bins in ascending order, bin *i* (0–9) with `lower` = *i*/10 and `upper` = (*i*+1)/10, where bin *i* contains the test samples whose confidence is at least *i*/10 and below (*i*+1)/10, except that bin 9 also contains samples whose confidence is exactly 1.0.
+- [ ] **TRAIN-PROC-013**: The calibration shall have 10 bins in ascending order, bin *i* (0–9) with `lower` = *i*/10 and `upper` = (*i*+1)/10, and shall assign each test sample to bin `min(floor(confidence × 10), 9)`, computed on the confidence as a stored floating-point value.
 - [ ] **TRAIN-PROC-014**: Each calibration bin shall record `count`, the number of test samples it contains; `mean_confidence`, the mean confidence of those samples; and `accuracy`, the fraction of them that are correct; with `mean_confidence` and `accuracy` null when `count` is 0.
 - [ ] **TRAIN-PROC-015**: The calibration's `ece` shall equal the sum, over bins with `count` above 0, of (`count` / *n*) × |`accuracy` − `mean_confidence`|, where *n* is the number of test-split samples.
 
@@ -43,7 +46,7 @@
 - [x] **TRAIN-DATA-001**: The system shall persist the model artifact bundle to `s3://{PHENO_S3_BUCKET}/models/{run_id}/` containing: `model.json` (XGBoost booster), `feature_registry.json`, `imputation_medians.json`, `evaluation_report.json`, and `label_encoder.json`.
 - [x] **TRAIN-DATA-002**: The `label_encoder.json` shall map integer class indices used internally by XGBoost to human-readable population label strings.
 - [x] **TRAIN-DATA-003**: The model artifact bundle shall be self-contained — no other pipeline stage shall be required to run inference against it.
-- [ ] **TRAIN-DATA-004**: Besides the inference files of `TRAIN-DATA-001`, the system shall persist `test_predictions.json` and `oof_predictions.json` to the same `models/{run_id}/` prefix; these two files are training outputs for offline analysis and are not part of the bundle `TRAIN-DATA-001` defines.
+- [ ] **TRAIN-DATA-004**: Besides the inference files of `TRAIN-DATA-001`, the system shall persist `test_predictions.json` and, when cross-validation ran (`TRAIN-PROC-018`), `oof_predictions.json` to the same `models/{run_id}/` prefix; these two files are training outputs for offline analysis and are not part of the bundle `TRAIN-DATA-001` defines.
 - [ ] **TRAIN-DATA-005**: `test_predictions.json` shall contain `model_artifact_version` and `predictions`, a list with one object per test-split sample, in feature-matrix sample order, each with `sample_id`, `population` (the sample's true population code), and `probabilities` (the class probabilities of `TRAIN-PROC-011`, as a list whose index *i* corresponds to `label_encoder.json` key *i*).
 - [ ] **TRAIN-DATA-006**: `oof_predictions.json` shall contain `model_artifact_version` and `predictions`, a list with one object per training-split sample, in feature-matrix sample order, each with `sample_id`, `population`, `fold` (the index of the fold that predicted it), and `probabilities` (its out-of-fold prediction of `TRAIN-PROC-010`, indexed as in `TRAIN-DATA-005`).
 - [ ] **TRAIN-DATA-007**: The `EvaluationReport` model shall accept `model_artifact_version` and `test_set.calibration` as optional fields, so that an `evaluation_report.json` written without them still validates.

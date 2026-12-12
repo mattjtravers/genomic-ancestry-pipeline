@@ -30,7 +30,7 @@ K-fold cross-validation with **k=5** (configurable), over the training split onl
 4. Computes per-class F1-score and a confusion matrix from those predictions, and records them
 5. Records each validation sample's probabilities as its out-of-fold prediction
 
-Because the folds partition the training split, every training-split sample receives exactly one out-of-fold prediction, from the one fold model that did not train on it. No test-split row is passed to any model, for fitting, early stopping or prediction, at any point during cross-validation.
+Because the folds partition the training split, every training-split sample receives exactly one out-of-fold prediction, from the one fold model that did not train on it. When cross-validation cannot run (some class has fewer than 2 training samples), there are no out-of-fold predictions: training logs a warning and writes no `oof_predictions.json`, rather than an empty file that would look like a result. No test-split row is passed to any model, for fitting, early stopping or prediction, at any point during cross-validation.
 
 Final reported metrics are the mean and standard deviation across all folds.
 
@@ -65,7 +65,7 @@ The confusion matrix and F1-scores are the primary evaluation artefacts for the 
 
 After the final model is retrained on all training-split samples, it is evaluated once on the held-out test split (about 20% of each population, defined in `docs/llds/02_preprocessing.md § Train/Test Split`). This is the definitive evaluation reported to the Business Analyst and Data Scientist personas.
 
-The final model predicts class probabilities for every test sample in a single call. The predicted class is the most probable one. From these come the test-set metrics, and the probabilities themselves are saved (`test_predictions.json`, § Model Artifact).
+The test split must not be empty: training stops with an error rather than publish a model with no held-out evaluation. The final model predicts class probabilities for every test sample in a single call. The predicted class is the most probable one. From these come the test-set metrics, and the probabilities themselves are saved (`test_predictions.json`, § Model Artifact).
 
 ```
 EvaluationReport
@@ -84,9 +84,11 @@ TestSetMetrics
 **Calibration.** Calibration measures whether the confidence score means what it says: among predictions made with about 70% confidence, about 70% should be right. It is computed from the test-set probabilities, with the shape `docs/llds/08_evaluation-reporting.md § Calibration Input` defines:
 
 - Each test sample's *confidence* is its largest class probability, and it is *correct* when that class is its true population.
-- Samples are grouped into 10 equal-width bins by confidence: bin *i* covers `[i/10, (i+1)/10)`, except the last, which covers `[0.9, 1.0]` so a confidence of exactly 1 is counted.
+- Samples are grouped into 10 equal-width bins by confidence: bin *i* covers `[i/10, (i+1)/10)`, except the last, which covers `[0.9, 1.0]` so a confidence of exactly 1 is counted. The bin index is computed as `min(floor(confidence × 10), 9)` on the stored floating-point value, so a confidence a rounding error below an edge (0.6999… rather than 0.7) lands in the lower bin. The rule is deterministic and puts every sample in exactly one bin, so bin counts always sum to the test-set size.
 - Each bin records its `lower` and `upper` edges, `count`, `mean_confidence` (mean confidence of its samples) and `accuracy` (fraction of its samples that are correct). The last two are null for an empty bin.
 - `ece` (expected calibration error) is the count-weighted mean gap between accuracy and confidence: `Σ (count / n) · |accuracy − mean_confidence|` over non-empty bins, where `n` is the number of test samples.
+
+Every probability row, out-of-fold or test, must have one value per class and sum to 1 within 1e-6; otherwise training stops with an error naming the split and sample. Rows are never renormalized: a row that does not sum to 1 means the model's objective is not what training assumes, and rescaling would hide that.
 
 Ten bins is the usual choice for reliability diagrams. With about 500 test samples, the bins holding most predictions have enough samples to read, while the 08 reporting rule ignores bins with fewer than 10 samples. Because the saved test probabilities keep every sample, a different binning can be computed later without retraining.
 
