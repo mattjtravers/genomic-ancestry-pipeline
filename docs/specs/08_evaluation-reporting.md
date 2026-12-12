@@ -11,7 +11,7 @@ All specs in this file apply to `bin/07_report_evaluation.py` and the module it 
 
 ## Input Validation
 
-Each validation failure leaves the output directory and the README unmodified (`EVAL-PROC-026`).
+Each validation failure leaves the output directory and the README unmodified (`EVAL-PROC-040`).
 
 - [ ] **EVAL-PROC-004**: If the input `evaluation_report.json` has no `test_set`, then the script shall exit non-zero with an error message stating that held-out test metrics are missing.
 - [ ] **EVAL-PROC-005**: If the test confusion matrix is not square, or `label_encoder.json` does not have exactly as many entries as the test confusion matrix has rows, then the script shall exit non-zero with an error message stating the two sizes.
@@ -45,7 +45,10 @@ Each validation failure leaves the output directory and the README unmodified (`
 
 ## Writing Outputs
 
-- [ ] **EVAL-PROC-026**: The script shall write every output file to a temporary directory, replace the output directory with that temporary directory only after every output file has been written, and update the README only after that replacement; if any step fails, the output directory and the README shall be left as they were before the run.
+- [ ] **EVAL-PROC-026**: The script shall write every output file to a temporary directory and, only after every output file has been written, move the existing output directory aside as a backup and move the temporary directory into its place, then update the README.
+- [ ] **EVAL-PROC-038**: If the README update fails after the output directory has been replaced, then the script shall remove the new output directory and restore the backup, leaving the output directory and the README as they were before the run.
+- [ ] **EVAL-PROC-039**: When the README update succeeds, the script shall delete the backup of the previous output directory.
+- [ ] **EVAL-PROC-040**: If the script fails before the output directory is replaced, then it shall leave the output directory and the README as they were before the run.
 - [ ] **EVAL-PROC-027**: After a successful run, the output directory shall contain only the files written by that run.
 - [ ] **EVAL-PROC-028**: When the script updates the README, it shall replace only the text between the `<!-- evaluation:start -->` and `<!-- evaluation:end -->` markers and shall leave every other byte of the README unchanged.
 - [ ] **EVAL-PROC-029**: If the README does not contain exactly one `<!-- evaluation:start -->` marker followed by exactly one `<!-- evaluation:end -->` marker, then the script shall exit non-zero with an error message naming the README, without modifying the output directory or the README.

@@ -14,6 +14,8 @@ Split ratio: **80% train / 20% test**, stratified by population label. The split
 
 **Per-population allocation.** Stratification is proportional within each population: a population with `n` samples puts `round_half_up(0.2 × n)` of them in the test split, but always at least 1 and at most `n − 1`, so every population is represented in both splits. A population with a single sample goes entirely to training. Which samples go to test is chosen by shuffling each population's samples with the seeded generator. Each population's test share is therefore within half a sample of 20%, and test support is roughly proportional to population size (for the 1000 Genomes cohorts, about 12 to 23 per population). The overall test count is the sum of the per-population counts, which can differ slightly from 20% of the total.
 
+Every sample must have a population label. A sample with no label, or an empty one, stops preprocessing with `PreprocessingError` naming the sample: it cannot be stratified, and silently grouping unlabelled samples as a class of their own would put them in training and evaluation under a label that does not exist.
+
 A single `CleanSnpDataset` is emitted with a per-sample `sample_splits` dict mapping each `sample_id` to `"train"` or `"test"`. Downstream components (feature engineering, model training) are responsible for respecting this mapping — they must fit only on samples marked `"train"`.
 
 ## Pipeline order

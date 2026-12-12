@@ -95,7 +95,7 @@ From it the script renders a reliability diagram (per bin: accuracy against mean
 
 All outputs go to `reports/evaluation/` in the repository and are committed. Each run replaces the whole directory, removing stale files, so its contents always describe one model.
 
-**Write order.** The script builds every output in a temporary directory first. Only when all of them have been written does it replace `reports/evaluation/` with the temporary directory, and only after that does it update the README section. A failure at any earlier point leaves both `reports/evaluation/` and the README exactly as they were.
+**Write order.** The script builds every output in a temporary directory first. Only when all of them have been written does it move the existing `reports/evaluation/` aside as a backup and move the temporary directory into its place. It then updates the README section. If the README write succeeds, the backup is deleted; if it fails, the new directory is removed and the backup is moved back. A failure at any point therefore leaves both `reports/evaluation/` and the README exactly as they were.
 
 | File | Contents |
 |---|---|
@@ -130,7 +130,7 @@ The generated body contains, in order:
 ## Script and Module
 
 - `bin/07_report_evaluation.py` is a thin command-line entry point: `--run-id` (required in every mode, including `--from-dir`, so every output is stamped with a model version), `--bucket` (default `$PHENO_S3_BUCKET`), `--from-dir`, `--out` (default `reports/evaluation`), `--readme` (default `README.md`).
-- `src/genomic_ancestry_pipeline/evaluation_reporting.py` holds the logic: input validation, derived metrics, the population grouping, confused pairs, the calibration sentence, and the file writers. The Lambda never imports it. matplotlib is imported inside the plotting functions only, so importing the module for metrics alone needs no plotting library.
+- `src/genomic_ancestry_pipeline/evaluation_reporting.py` holds the logic, and is also used by Held-out Sample extraction (`docs/llds/07_ui.md § Held-out Samples`) to compute a run's confused pairs: input validation, derived metrics, the population grouping, confused pairs, the calibration sentence, and the file writers. The Lambda never imports it. matplotlib is imported inside the plotting functions only, so importing the module for metrics alone needs no plotting library.
 - matplotlib is added to the `dev` dependency group only. It is not added to the inference image (`Dockerfile.predict`) or to the project's main dependencies. Metrics are computed with numpy from the confusion matrix; scikit-learn is not needed.
 - The script logs to stdout per the HLD observability standard: the run ID and source at start, each file written, and on any failure an error line naming the operation, run ID, and cause.
 

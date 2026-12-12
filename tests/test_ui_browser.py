@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -21,6 +22,8 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, Route, expect
+
+from tests._site_fixtures import write_evaluation, write_samples
 
 REPO = Path(__file__).resolve().parent.parent
 ASSEMBLE = REPO / "bin" / "assemble_site.py"
@@ -86,6 +89,7 @@ class Site:
 
     def __init__(self, page: Page, tmp_path: Path):
         self.page = page
+        self.tmp = tmp_path
         self.dir = tmp_path / "served"
         self.server = ThreadingHTTPServer(
             ("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(self.dir))
@@ -101,8 +105,12 @@ class Site:
         page.route(f"{self.endpoint}/**", self._handle_api)
 
     def assemble(self, *, endpoint: str | None = "same-origin", samples: Path = SAMPLES,
-                 config: bool = True) -> None:
+                 config: bool = True, evaluation: Path | None = None) -> None:
+        if evaluation is None:
+            evaluation = write_evaluation(self.tmp / "evaluation",
+                                          version=PRECOMPUTED_1["model_artifact_version"])
         args = [sys.executable, str(ASSEMBLE), "--out", str(self.dir), "--samples", str(samples),
+                "--evaluation", str(evaluation),
                 "--endpoint", self.endpoint if endpoint == "same-origin" else (endpoint or "")]
         proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0, proc.stderr
@@ -568,10 +576,12 @@ def test_missing_precomputed_result_falls_back_to_live_prediction(site):
 
 # @spec UI-UI-022
 def test_sample_fallback_skips_browser_validation(site, tmp_path):
-    samples = tmp_path / "odd_samples"
-    samples.mkdir()
+    samples = write_samples(tmp_path / "odd_samples", numbers=(1,),
+                            version=PRECOMPUTED_1["model_artifact_version"])
     (samples / "sample_snp_1.vcf").write_text(_vcf(n_samples=2))  # would fail UI-UI-005
-    (samples / "sample_snp_1.result.json").write_text("{not json")  # forces the fallback
+    # An unparseable result fails the build (UI-UI-106), so serve one at runtime instead.
+    site.page.route(f"{site.origin}/samples/sample_snp_1.result.json",
+                    lambda route: route.fulfill(status=200, body="{not json"))
     page = site.open(samples=samples)
     _select_sample(page, "Sample SNP 1")
     expect(page.locator("#result-source")).to_have_text("Live prediction")
@@ -729,3 +739,317 @@ def test_rendered_population_uses_name_and_code_or_code_alone(site, code, shown)
     _upload(page)
     page.click("#run-button")
     expect(page.locator("#result-phenotype")).to_have_text(shown)
+
+
+# ── Results display: uncertainty and coverage ──────────────────────────────────
+
+PAGE_VERSION = PRECOMPUTED_1["model_artifact_version"]
+COVERAGE_WARNING = (
+    "Under half of the model's variants were observed — missing values were filled with "
+    "training averages, which pull the prediction toward the training population mix. "
+    "Treat this prediction with caution."
+)
+SYNTHETIC_NOTE = (
+    "Synthetic illustrative profile — not a real person. Its confidence is not representative "
+    "of the model's accuracy; see Model performance below."
+)
+VERSION_NOTE = "This result came from a different model version than the performance figures below."
+
+
+def _live(**overrides) -> dict:
+    """A live result: LIVE_RESULT plus coverage fields, with overrides applied."""
+    base = {**LIVE_RESULT, "model_artifact_version": PAGE_VERSION,
+            "variants_observed": 1152, "variants_total": 6258,
+            "variant_coverage": 1152 / 6258}
+    return {**base, **overrides}
+
+
+def _without_coverage() -> dict:
+    """LIVE_RESULT as a result produced before the coverage fields existed."""
+    return {k: v for k, v in LIVE_RESULT.items()
+            if k not in ("variants_observed", "variants_total", "variant_coverage")}
+
+
+def _show_live(site, result: dict, page: Page | None = None) -> Page:
+    site.predict_response = {"status": 200, "json": result}
+    page = page or site.open()
+    _upload(page)
+    page.click("#run-button")
+    expect(page.locator("#result")).to_be_visible()
+    return page
+
+
+def _top_items(page: Page) -> list[str]:
+    return [t.strip() for t in page.locator("#result-top li").all_inner_texts()]
+
+
+# @spec UI-UI-061
+def test_confidence_definition_counts_populations_in_result(site):
+    page = _show_live(site, _live())
+    expect(page.locator("#result-confidence-note")).to_have_text(
+        "The model's probability for the predicted population, out of 26 populations.")
+
+
+# @spec UI-UI-061
+def test_confidence_definition_follows_number_of_classes(site):
+    page = _show_live(site, _live(class_probabilities={"CHB": 0.6, "CHS": 0.3, "JPT": 0.1},
+                                  predicted_phenotype="CHB", confidence_score=0.6))
+    expect(page.locator("#result-confidence-note")).to_have_text(
+        "The model's probability for the predicted population, out of 3 populations.")
+
+
+# @spec UI-UI-062, UI-UI-063
+def test_top_three_populations_and_other(site):
+    probs = {"CHB": 0.72, "CHS": 0.21, "JPT": 0.04, "KHV": 0.02, "CDX": 0.01}
+    page = _show_live(site, _live(class_probabilities=probs, predicted_phenotype="CHB",
+                                  confidence_score=0.72))
+    assert _top_items(page) == ["CHB 72%", "CHS 21%", "JPT 4%", "other 3%"]
+
+
+# @spec UI-UI-062, UI-UI-064
+def test_ties_ordered_by_code_and_no_other_with_three_classes(site):
+    probs = {"CHS": 0.4, "JPT": 0.2, "CHB": 0.4}
+    page = _show_live(site, _live(class_probabilities=probs, predicted_phenotype="CHB",
+                                  confidence_score=0.4))
+    assert _top_items(page) == ["CHB 40%", "CHS 40%", "JPT 20%"]
+
+
+# @spec UI-UI-063, UI-UI-066
+def test_other_is_floored_at_zero(site):
+    # 34 + 34 + 33 = 101, so "other" is 0, but the remainder (0.004) is above 0 → "<1%".
+    probs = {"CHB": 0.335, "CHS": 0.335, "JPT": 0.326, "KHV": 0.004}
+    page = _show_live(site, _live(class_probabilities=probs, predicted_phenotype="CHB",
+                                  confidence_score=0.335))
+    assert _top_items(page)[-1] == "other <1%"
+
+
+# @spec UI-UI-065
+def test_tiny_displayed_probability_shows_as_less_than_one_percent(site):
+    probs = {"CHB": 0.99, "CHS": 0.006, "JPT": 0.004}
+    page = _show_live(site, _live(class_probabilities=probs, predicted_phenotype="CHB",
+                                  confidence_score=0.99))
+    assert _top_items(page) == ["CHB 99%", "CHS 1%", "JPT <1%"]
+
+
+# @spec UI-UI-066
+def test_other_shows_less_than_one_percent_when_remainder_hidden_by_rounding(site):
+    probs = {"CHB": 0.6, "CHS": 0.3, "JPT": 0.096, "KHV": 0.002, "CDX": 0.002}
+    page = _show_live(site, _live(class_probabilities=probs, predicted_phenotype="CHB",
+                                  confidence_score=0.6))
+    assert _top_items(page) == ["CHB 60%", "CHS 30%", "JPT 10%", "other <1%"]
+
+
+# @spec UI-UI-067
+def test_top_population_codes_carry_full_name_titles(site):
+    probs = {"CHB": 0.5, "ZZZ": 0.3, "CHS": 0.2}
+    page = _show_live(site, _live(class_probabilities=probs, predicted_phenotype="CHB",
+                                  confidence_score=0.5))
+    titles = page.locator("#result-top [data-code]").evaluate_all(
+        "els => els.map(e => [e.dataset.code, e.title])")
+    assert titles == [["CHB", "Han Chinese in Beijing, China"], ["ZZZ", "ZZZ"],
+                      ["CHS", "Southern Han Chinese"]]
+
+
+# @spec UI-UI-068
+def test_coverage_line_uses_comma_separators_regardless_of_locale(browser, tmp_path):
+    context = browser.new_context(locale="de-DE")
+    page = context.new_page()
+    s = Site(page, tmp_path)
+    try:
+        _show_live(s, _live())
+        expect(page.locator("#result-coverage")).to_have_text(
+            "1,152 of 6,258 model variants observed; the rest imputed from training medians.")
+    finally:
+        s.close()
+        context.close()
+
+
+# @spec UI-UI-069
+def test_low_coverage_shows_warning(site):
+    page = _show_live(site, _live(variants_observed=3128, variants_total=6258,
+                                  variant_coverage=3128 / 6258))
+    warning = page.locator("#result-coverage-warning")
+    expect(warning).to_be_visible()
+    expect(warning).to_have_text(COVERAGE_WARNING)
+    expect(warning).to_have_class(re.compile(r"\bwarning\b"))
+
+
+# @spec UI-UI-070
+@pytest.mark.parametrize(("observed", "total"), [(1, 2), (6258, 6258)],
+                         ids=["exactly-half", "full"])
+def test_coverage_at_or_above_half_shows_no_warning(site, observed, total):
+    page = _show_live(site, _live(variants_observed=observed, variants_total=total,
+                                  variant_coverage=observed / total))
+    expect(page.locator("#result-coverage")).to_be_visible()
+    expect(page.locator("#result-coverage-warning")).to_be_hidden()
+
+
+# @spec UI-UI-071
+def test_result_without_coverage_fields_shows_neither_line(site):
+    page = _show_live(site, _without_coverage())
+    expect(page.locator("#result-coverage")).to_be_hidden()
+    expect(page.locator("#result-coverage-warning")).to_be_hidden()
+
+
+# @spec UI-UI-071
+def test_coverage_lines_cleared_when_next_result_lacks_them(site):
+    page = _show_live(site, _live(variants_observed=10, variants_total=6258,
+                                  variant_coverage=10 / 6258))
+    expect(page.locator("#result-coverage-warning")).to_be_visible()
+    _show_live(site, _without_coverage(), page=page)
+    expect(page.locator("#result-coverage")).to_be_hidden()
+    expect(page.locator("#result-coverage-warning")).to_be_hidden()
+
+
+# @spec UI-UI-072
+def test_live_result_from_another_model_shows_version_note(site):
+    page = _show_live(site, _live(model_artifact_version="models/some-other-run/"))
+    expect(page.locator("#result-version-note")).to_have_text(VERSION_NOTE)
+
+
+# @spec UI-UI-072
+def test_live_result_from_page_model_shows_no_version_note(site):
+    page = _show_live(site, _live())
+    expect(page.locator("#result-version-note")).to_be_hidden()
+
+
+# @spec UI-UI-073
+def test_synthetic_sample_result_is_labelled(site):
+    page = site.open()
+    _select_sample(page, "Sample SNP 1")
+    expect(page.locator("#result-provenance")).to_have_text(SYNTHETIC_NOTE)
+
+
+# @spec UI-UI-073
+def test_synthetic_label_also_on_live_fallback(site):
+    page = site.page
+    page.route(f"{site.origin}/samples/sample_snp_1.result.json",
+               lambda route: route.fulfill(status=404, body="not found"))
+    site.predict_response = {"status": 200, "json": _live()}
+    site.open()
+    _select_sample(page, "Sample SNP 1")
+    expect(page.locator("#result-source")).to_have_text("Live prediction")
+    expect(page.locator("#result-provenance")).to_have_text(SYNTHETIC_NOTE)
+
+
+# @spec UI-UI-073
+def test_uploaded_result_has_no_provenance_label(site):
+    page = _show_live(site, _live())
+    expect(page.locator("#result-provenance")).to_be_hidden()
+
+
+# @spec UI-UI-046
+@pytest.mark.parametrize("with_coverage", [True, False], ids=["coverage", "no-coverage"])
+def test_live_result_log_includes_variant_coverage(site, with_coverage):
+    result = _live() if with_coverage else _without_coverage()
+    _show_live(site, result)
+    shown = site.events("live_result_rendered")
+    assert shown and shown[0]["level"] == "INFO"
+    assert shown[0]["variant_coverage"] == (result["variant_coverage"] if with_coverage else None)
+
+
+# ── Model performance section ──────────────────────────────────────────────────
+
+
+def _perf(site, **evaluation_kwargs) -> Page:
+    ev = write_evaluation(site.tmp / "evaluation",
+                          version=evaluation_kwargs.pop("version", PAGE_VERSION),
+                          **evaluation_kwargs)
+    return site.open(evaluation=ev)
+
+
+# @spec UI-UI-076
+def test_performance_section_shows_model_version(site):
+    page = _perf(site)
+    expect(page.locator("#perf-version")).to_contain_text(PAGE_VERSION)
+
+
+# @spec UI-UI-077
+def test_performance_summary_figures(site):
+    page = _perf(site)
+    summary = page.locator("#perf-summary").inner_text()
+    # accuracy 19/37 (chance 1/6), super-population 33/37 (chance 1/3), macro F1, CV mean ± std
+    for token in ("51%", "17%", "89%", "33%", "0.39", "0.41 ± 0.03"):
+        assert token in summary, token
+
+
+# @spec UI-UI-078
+def test_performance_confidence_definition_uses_n_populations(site):
+    page = _perf(site)
+    expect(page.locator("#perf-confidence")).to_have_text(
+        "Confidence is the model's probability for the predicted population, out of 6 populations.")
+
+
+# @spec UI-UI-079
+def test_performance_caveats(site):
+    page = _perf(site)
+    caveats = page.locator("#perf-caveats").inner_text()
+    for token in ("3", "9", "7", "GBR", "YRI", "noisy", "chromosome 15",
+                  "closely related populations"):
+        assert token in caveats, token
+    for code in ("CHB", "CHS", "JPT", "TSI"):
+        assert code not in caveats, code
+
+
+# @spec UI-UI-080
+def test_performance_heatmap_image_with_alt_text(site):
+    page = _perf(site)
+    img = page.locator("#perf-heatmap")
+    expect(img).to_have_attribute("src", "evaluation/confusion_matrix.png")
+    alt = img.get_attribute("alt").lower()
+    assert "confusion matrix" in alt and "held-out test" in alt and "super-population" in alt
+    assert page.evaluate("document.getElementById('perf-heatmap').naturalWidth") > 0
+
+
+# @spec UI-UI-081
+def test_performance_confused_pairs_list(site):
+    page = _perf(site)
+    items = [t.strip() for t in page.locator("#perf-pairs li").all_inner_texts()]
+    assert items == ["CHB ↔ CHS: 6 (3 / 3)", "TSI ↔ GBR: 5 (4 / 1)"]
+    assert page.locator("#perf-pairs").evaluate("el => el.tagName") == "OL"
+
+
+# @spec UI-UI-082
+def test_performance_table_in_closed_details(site):
+    page = _perf(site)
+    details = page.locator("#perf-details")
+    assert details.evaluate("el => el.tagName") == "DETAILS"
+    assert details.evaluate("el => el.open") is False
+    expect(page.locator("#perf-table")).to_be_hidden()
+    details.locator("summary").click()
+    rows = page.locator("#perf-table tbody tr")
+    expect(rows).to_have_count(6)
+    first = [c.strip() for c in rows.nth(0).locator("td").all_inner_texts()]
+    assert first[0] == "Yoruba in Ibadan, Nigeria (YRI)"
+    assert first[1:] == ["AFR", "0.50", "0.25", "0.33", "3"]
+
+
+# @spec UI-UI-083
+def test_performance_calibration_shown_when_present(site):
+    from tests._site_fixtures import CALIBRATION
+    page = _perf(site, calibration=CALIBRATION)
+    expect(page.locator("#perf-reliability")).to_have_attribute(
+        "src", "evaluation/reliability.png")
+    expect(page.locator("#perf-calibration")).to_contain_text(CALIBRATION["interpretation"])
+
+
+# @spec UI-UI-084
+def test_performance_calibration_not_measured(site):
+    page = _perf(site)
+    expect(page.locator("#perf-calibration")).to_have_text(
+        "Calibration has not been measured for this model.")
+    expect(page.locator("#perf-reliability")).to_have_count(0)
+
+
+# @spec UI-UI-075
+def test_performance_section_renders_without_javascript(browser, tmp_path):
+    context = browser.new_context(java_script_enabled=False)
+    page = context.new_page()
+    s = Site(page, tmp_path)
+    try:
+        page = _perf(s)
+        expect(page.locator("#model-performance")).to_be_visible()
+        expect(page.locator("#perf-version")).to_contain_text(PAGE_VERSION)
+    finally:
+        s.close()
+        context.close()
