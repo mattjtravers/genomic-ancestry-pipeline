@@ -1,5 +1,7 @@
 # Genomic Ancestry Pipeline — Reliability-Focused ML Operations
 
+![CI Status](https://github.com/mattjtravers/genomic-ancestry-pipeline/actions/workflows/ci.yaml/badge.svg?branch=main)
+
 ## Overview
 
 The Genomic Ancestry Pipeline predicts a person's ancestral population from single-sample SNP genotype data, trained on the 1000 Genomes Project's 26 populations. It runs end to end on AWS: ingestion and training on SageMaker, serverless inference on Lambda behind an HTTP API, and a static demo site on GitHub Pages.
@@ -24,7 +26,8 @@ Each result shows the predicted population and its confidence, with a note on wh
 
 ## Reliability and operations
 
-* **Release gates.** The site build refuses to publish when the sample results, the held-out samples' provenance and the evaluation outputs name different model versions, or when a sample result is missing or unreadable, and CI runs the full test suite before every deploy.<br><sub>Evidence: [bin/assemble_site.py](bin/assemble_site.py), [.github/workflows/ci.yaml](.github/workflows/ci.yaml) · `UI-UI-055`, `UI-UI-087`, `UI-UI-103`, `UI-UI-106` in [docs/specs/07_ui.md](docs/specs/07_ui.md)</sub>
+* **Release gates.** The site build refuses to publish when the sample results, the held-out samples' provenance and the evaluation outputs name different model versions, or when a sample result is missing or unreadable.<br><sub>Evidence: [bin/assemble_site.py](bin/assemble_site.py), [.github/workflows/ci.yaml](.github/workflows/ci.yaml) · `UI-UI-055`, `UI-UI-087`, `UI-UI-103`, `UI-UI-106` in [docs/specs/07_ui.md](docs/specs/07_ui.md)</sub>
+* **Tested before it ships.** 350+ tests cover every stage — ingest, training, prediction, the SAM template, the deploy script, the inference Dockerfile, and the demo site in a real browser (Playwright). GitHub Actions runs lint and the full suite on every push and pull request to `main` in a `uv`-managed environment, and the site deploys only after they pass. Tests are written first from the spec requirements and cite their IDs.<br><sub>Evidence: [.github/workflows/ci.yaml](.github/workflows/ci.yaml), [tests/](tests/) · `UI-UI-056` in [docs/specs/07_ui.md](docs/specs/07_ui.md)</sub>
 * **Verification over assumption.** The demo's held-out samples are proven to be from the deployed model's test split by rebuilding the split and reproducing the stored test confusion matrix cell for cell before anything is written.<br><sub>Evidence: [heldout_samples.py](src/genomic_ancestry_pipeline/heldout_samples.py) · `UI-UI-092`</sub>
 * **Validated boundaries, named errors.** Each stage hands the next a Pydantic-validated model, and bad input stops the run with a named error instead of continuing.<br><sub>Evidence: [models.py](src/genomic_ancestry_pipeline/models.py) · `IngestError` for malformed VCF structure · `PreprocessingError` for unlabelled samples (`PREP-PROC-014`) · `TrainingError` for invalid probability rows or an empty test split (`TRAIN-PROC-017`, `TRAIN-PROC-019`) · a failed `PredictionResult` check for inconsistent variant coverage (`PRED-PROC-023`)</sub>
 * **Reproducible, atomic reports.** The evaluation report is byte-identical when rerun on the same inputs, is built in a temporary directory and swapped into place, and restores the previous output if the README update fails.<br><sub>Evidence: [evaluation_reporting.py](src/genomic_ancestry_pipeline/evaluation_reporting.py) · `EVAL-PROC-026`, `EVAL-PROC-030`, `EVAL-PROC-038`–`040` in [docs/specs/08_evaluation-reporting.md](docs/specs/08_evaluation-reporting.md)</sub>
@@ -147,11 +150,3 @@ Confidence is the model's probability for the predicted population, out of 26 po
 
 The model is over-confident, most between 60% and 70% confidence (accuracy 40% vs 65% predicted). Expected calibration error (ECE): 0.11.
 <!-- evaluation:end -->
-
----
-
-## Build & Health Status
-
-The pipeline's integrity and test suites are automatically verified on every commit:
-
-![CI Status](https://github.com/mattjtravers/genomic-ancestry-pipeline/actions/workflows/ci.yaml/badge.svg?branch=main)
