@@ -39,6 +39,8 @@ All test-set metrics derive from the held-out test confusion matrix `C`, where `
 | Recall (per population) | `C[i][i] / support`; 0 when support is 0 |
 | F1 (per population) | harmonic mean of precision and recall; 0 when both are 0 |
 | Accuracy | `Σ_i C[i][i] / n` |
+| Super-population accuracy | share of test samples whose predicted population is in the same super-population as their true population: `C` collapsed to a 5 × 5 matrix by summing cells over the grouping below, trace / `n` |
+| Chance baseline | `1 / K`, where `K` is the number of populations (1/26 ≈ 3.8%): the accuracy of guessing uniformly at random |
 | Macro precision, recall, F1 | unweighted mean over all populations |
 
 The zero conventions match scikit-learn's `zero_division=0`, which training uses for its stored F1, so the recomputed F1 matches the stored values exactly.
@@ -57,7 +59,9 @@ The cross-validation macro-F1 is reported as the report's `aggregate.f1_macro_me
 
 Grouping makes confusion between closely related populations show up as blocks on the heatmap's diagonal, distinct from confusion across super-populations.
 
-**Most-often-confused pairs.** The top 5 off-diagonal cells of `C` by count. Each entry names the true population, the predicted population, the count, and the true population's support. Ties are broken by true population code, then predicted code, so the list is deterministic. Cells with a count of 0 are never listed, so the list can be shorter than 5.
+Super-population accuracy puts the 26-population accuracy in context: most errors stay inside a super-population, between populations that chromosome 15 alone barely separates, and the two figures together show that. The chance baseline shows how far the model is above guessing.
+
+**Most-often-confused pairs.** Confusion is counted for unordered pairs of populations: the pair total for populations *a* and *b* is `C[a][b] + C[b][a]`. The top 5 pairs by total are listed. Each entry shows the two populations, the total, and the split by direction, written `A ↔ B: total (A→B / B→A)`, where `A→B` counts true *A* predicted as *B*. *A* is the population of the larger direction; when both directions are equal, *A* is the alphabetically earlier code. Ties in total are broken by the pair's codes in alphabetical order (earlier code first, then later code), so the list is deterministic. Pairs with a total of 0 are never listed, so the list can be shorter than 5. Each entry also carries both populations' test support.
 
 ## Calibration Input
 
@@ -94,7 +98,7 @@ All outputs go to `reports/evaluation/` in the repository and are committed. Eac
 
 | File | Contents |
 |---|---|
-| `evaluation.json` | The site's data source: `model_artifact_version`, test-set `n`, `accuracy`, macro precision/recall/F1, `cv_f1_macro_mean`, `cv_f1_macro_std`, per-population rows (`population`, `super_population`, `precision`, `recall`, `f1`, `support`) in super-population order, `confused_pairs`, `support_min`, `support_max`, `support_median`, and `calibration` (`ece`, `bins`, `interpretation`) or `null` |
+| `evaluation.json` | The site's data source: `model_artifact_version`, test-set `n`, `accuracy`, `super_population_accuracy`, `chance_baseline`, macro precision/recall/F1, `cv_f1_macro_mean`, `cv_f1_macro_std`, per-population rows (`population`, `super_population`, `precision`, `recall`, `f1`, `support`) in super-population order, `confused_pairs`, `support_min`, `support_max`, `support_median`, and `calibration` (`ece`, `bins`, `interpretation`) or `null` |
 | `metrics.md` | The README table: one row per population in super-population order (population, super-population, precision, recall, F1, n), then a macro-average row, with values to 2 decimals |
 | `confusion_matrix.png` | Heatmap of the test confusion matrix in super-population order. Cells are coloured by row fraction (share of that population's test samples), annotated with raw counts, with lines separating the super-population blocks and each axis label showing its super-population. The title carries the model version. |
 | `reliability.png` | Reliability diagram, written only when calibration is present. The title carries the model version. |
@@ -112,14 +116,14 @@ The README has an `## Evaluation` section whose body sits between `<!-- evaluati
 The generated body contains, in order:
 
 1. The model version the figures describe.
-2. A summary line: test-set accuracy, macro F1, and CV macro-F1 mean ± std.
+2. A summary line: test-set accuracy over 26 populations, the chance baseline (1/26), accuracy over the 5 super-populations, macro F1, and CV macro-F1 mean ± std.
 3. The confidence score definition: "Confidence is the model's probability for the predicted population, out of 26 populations."
 4. Caveats, each stated plainly:
    - Test-set support per population, from the data: its range and median, naming any population with fewer than 5 test samples. Per-population figures are therefore noisy.
    - The model uses chromosome 15 only, which limits how well it can separate closely related populations.
 5. The metrics table (contents of `metrics.md`).
 6. The confusion-matrix heatmap (`reports/evaluation/confusion_matrix.png`).
-7. The most-often-confused pairs, as a numbered list ("TSI predicted as GBR — 10 of 28 TSI test samples").
+7. The most-often-confused pairs, as a numbered list ("TSI ↔ GBR: 12 (10 / 2)").
 8. Calibration: the reliability diagram and its interpretive sentence, or "Calibration has not been measured for this model."
 
 ## Script and Module
@@ -176,6 +180,8 @@ No EARS specs are written for this until it is scheduled.
 | Guarding the matrix reading | Recompute per-population F1 and require it to equal the stored values | Trust the orientation and label order | A transposed matrix or shifted label mapping would silently swap precision and recall or mislabel populations. The stored F1 is an independent check already in the input. |
 | Output location | Committed `reports/evaluation/` | Upload to S3; generate in CI | The README needs the PNGs in the repository, and committing them makes every change to published figures reviewable in a diff. Generating in CI would make site deploys depend on S3 access. |
 | README update | Script replaces a marked block | Hand-copy the table; link to `metrics.md` | Hand-copying drifts from the data; GitHub cannot inline one markdown file into another. Markers confine the script to its own section. |
+| Confused pairs | Unordered pairs ranked by total, with the split by direction | Directed cells ranked by count | Confusion between two related populations usually runs both ways (CHB and CHS in the current model). Directed cells would spend two of five slots on one pair; the split by direction keeps the asymmetry visible. |
+| Accuracy context | Super-population accuracy and the 1/26 chance baseline beside the 26-population accuracy | 26-population accuracy alone | A 35% accuracy reads as failure without context. Most errors fall within a super-population, and chance is under 4%; showing both lets a reader place the figure. |
 | Heatmap colour scale | Row fraction, annotated with counts | Raw counts | Test support varies by population, so raw counts emphasise size, not error. |
 | Population order | Super-population, then code | Label-encoder (alphabetical) order | Alphabetical order scatters related populations, so within-super-population confusion is invisible. |
 | Missing calibration | Publish everything else and say calibration is not measured | Fail; omit silently | The current model predates calibration recording and must be publishable without a retrain. Saying so, rather than omitting it, follows the caveat tenet. |

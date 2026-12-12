@@ -34,6 +34,14 @@
 - [x] **PRED-PROC-006**: The system shall produce a confidence score for each prediction, defined as the probability assigned to the predicted class by the loaded `xgb.Booster`'s class-probability output (`booster.predict(xgb.DMatrix(X))`), i.e. the maximum class probability, in the range [0.0, 1.0].
 - [x] **PRED-DATA-001**: The system shall include the full class probability distribution (all classes, mapped to human-readable labels via `label_encoder.json`) in the `PredictionResult`.
 
+## Variant Coverage
+
+- [ ] **PRED-DATA-003**: Every `PredictionResult` shall include `variants_observed`, the number of `FeatureRegistry` variants whose row in the input VCF carries a genotype the parser can read — the same count logged by `PRED-PROC-021`.
+- [ ] **PRED-DATA-004**: Every `PredictionResult` shall include `variants_total`, the number of variants in the loaded `FeatureRegistry`.
+- [ ] **PRED-DATA-005**: Every `PredictionResult` shall include `variant_coverage`, equal to `variants_observed / variants_total`, unrounded.
+- [ ] **PRED-PROC-023**: If a `PredictionResult` has `variants_observed` below 1 or above `variants_total`, or a `variant_coverage` for which `math.isclose(variant_coverage, variants_observed / variants_total)` is false, then its Pydantic validation shall fail.
+- [ ] **PRED-PROC-024**: When at least one `FeatureRegistry` variant has a genotype the parser can read in the input VCF, `predict()` shall return a `PredictionResult` whatever the value of `variant_coverage`.
+
 ## Marker Traceability
 
 - [x] **PRED-PROC-007**: The system shall compute per-sample SHAP contribution values using XGBoost's built-in `predict(X, pred_contribs=True)`, producing a contribution score per feature per sample.

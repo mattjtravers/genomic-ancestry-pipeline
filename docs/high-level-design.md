@@ -13,7 +13,7 @@
 - **Validation**: K-fold cross-validation, plus one evaluation on a held-out 20% test split stratified by population (a few dozen samples per population at most)
 - **Output**: Ancestral population prediction + confidence score, traceable to specific genomic markers, plus how many of the model's variants the input actually supplied
 - **Confidence score**: the model's probability for the predicted population, out of 26 populations. It is the model's raw probability; whether that probability is well calibrated is measured and reported, not assumed
-- **Evaluation**: Accuracy, per-population precision, recall, F1 and support, macro averages, the confusion matrix, and (from test-set probabilities) calibration — published in the README and on the site, labelled with the model version they describe
+- **Evaluation**: Accuracy over the 26 populations and over the 5 super-populations, set against the 1-in-26 chance baseline, per-population precision, recall, F1 and support, macro averages, the confusion matrix, and (from test-set probabilities) calibration — published in the README and on the site, labelled with the model version they describe
 
 ## Target Users
 

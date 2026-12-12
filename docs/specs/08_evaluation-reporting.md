@@ -1,0 +1,69 @@
+# Evaluation Reporting Specs
+
+All specs in this file apply to `bin/07_report_evaluation.py` and the module it runs, `src/genomic_ancestry_pipeline/evaluation_reporting.py` ("the script"), unless a spec names another artifact. "The test confusion matrix" means `test_set.confusion_matrix` in the input `evaluation_report.json`, read with rows as true populations and columns as predicted populations. "The output directory" means the `--out` directory, default `reports/evaluation/`. "The README" means the `--readme` file, default `README.md`.
+
+## Inputs
+
+- [ ] **EVAL-PROC-001**: When run with `--run-id R` and without `--from-dir`, the script shall read `evaluation_report.json` and `label_encoder.json` from `s3://{B}/models/R/`, where `B` is the `--bucket` value or, when `--bucket` is not given, the `PHENO_S3_BUCKET` environment variable.
+- [ ] **EVAL-PROC-002**: When run with `--from-dir D`, the script shall read `evaluation_report.json` and `label_encoder.json` from directory `D` and shall make no S3 request.
+- [ ] **EVAL-PROC-003**: When run with `--run-id R`, the script shall record the string `models/R/` as the model version in `evaluation.json` (`model_artifact_version`), in the README section, and in the title of every PNG figure it writes.
+
+## Input Validation
+
+Each validation failure leaves the output directory and the README unmodified (`EVAL-PROC-026`).
+
+- [ ] **EVAL-PROC-004**: If the input `evaluation_report.json` has no `test_set`, then the script shall exit non-zero with an error message stating that held-out test metrics are missing.
+- [ ] **EVAL-PROC-005**: If the test confusion matrix is not square, or `label_encoder.json` does not have exactly as many entries as the test confusion matrix has rows, then the script shall exit non-zero with an error message stating the two sizes.
+- [ ] **EVAL-PROC-006**: If any `label_encoder.json` value is not one of the 26 1000 Genomes population codes listed in `EVAL-PROC-016`, then the script shall exit non-zero with an error message naming that value.
+- [ ] **EVAL-PROC-007**: If any population's F1 recomputed from the test confusion matrix (per `EVAL-PROC-009`) differs from that population's `test_set.f1_per_class` value by more than 1e-9, then the script shall exit non-zero with an error message naming the population and both values.
+- [ ] **EVAL-PROC-008**: If `test_set.calibration` is present and any of the following holds, then the script shall exit non-zero with an error message naming the failed condition: a field is missing or has the wrong type; `ece` is outside [0, 1]; the bins are not contiguous equal-width intervals whose union is exactly [0, 1]; a bin's `count` is negative; a bin with `count` above 0 has a null `mean_confidence` or `accuracy`, or one outside [0, 1]; a bin with `count` 0 has a non-null `mean_confidence` or `accuracy`; or the bin counts do not sum to the total of the test confusion matrix.
+
+## Derived Metrics
+
+- [ ] **EVAL-PROC-009**: The script shall compute, for each population *i* from the test confusion matrix `C`: support as row sum `Σ_j C[i][j]`; precision as `C[i][i] / Σ_k C[k][i]`, or 0 when that column sum is 0; recall as `C[i][i]` divided by support, or 0 when support is 0; and F1 as the harmonic mean of precision and recall, or 0 when both are 0.
+- [ ] **EVAL-PROC-010**: The script shall compute test-set accuracy as the sum of the test confusion matrix's diagonal divided by the sum of all its cells.
+- [ ] **EVAL-PROC-011**: The script shall compute macro precision, macro recall, and macro F1 as the unweighted means of the per-population values over every population in `label_encoder.json`.
+- [ ] **EVAL-PROC-012**: The script shall compute super-population accuracy as the number of test samples whose predicted population belongs to the same super-population (per `EVAL-PROC-016`) as their true population, divided by the total number of test samples.
+- [ ] **EVAL-PROC-013**: The script shall report the chance baseline as `1 / K`, where `K` is the number of entries in `label_encoder.json`.
+- [ ] **EVAL-PROC-014**: The script shall report the cross-validation macro F1 as the input's `aggregate.f1_macro_mean` and `aggregate.f1_macro_std`, copied without recomputation.
+- [ ] **EVAL-PROC-015**: The script shall order populations in the metrics table, in the per-population rows of `evaluation.json`, and on both axes of the confusion-matrix heatmap by super-population in the order AFR, AMR, EAS, EUR, SAS, and within each super-population alphabetically by population code.
+- [ ] **EVAL-PROC-016**: The script shall assign populations to super-populations as follows: AFR — ACB, ASW, ESN, GWD, LWK, MSL, YRI; AMR — CLM, MXL, PEL, PUR; EAS — CDX, CHB, CHS, JPT, KHV; EUR — CEU, FIN, GBR, IBS, TSI; SAS — BEB, GIH, ITU, PJL, STU.
+- [ ] **EVAL-PROC-017**: The script shall list as most-often-confused pairs the 5 unordered population pairs {a, b}, a ≠ b, with the largest totals `C[a][b] + C[b][a]` in the test confusion matrix, excluding pairs whose total is 0, so that the list has fewer than 5 entries when fewer than 5 pairs have a non-zero total.
+- [ ] **EVAL-PROC-018**: The script shall present each confused pair as `A ↔ B: total (A→B / B→A)`, where `A→B` is the number of test samples of true population A predicted as B, A is the population whose direction count is larger, and A is the alphabetically earlier code when the two direction counts are equal.
+- [ ] **EVAL-PROC-019**: When two confused pairs have equal totals, the script shall order them by the alphabetically earlier code of each pair, then by the later code.
+- [ ] **EVAL-PROC-020**: The script shall compute the minimum, maximum, and median of per-population test support, where the median of an even number of values is the mean of the two middle values.
+
+## Calibration
+
+- [ ] **EVAL-PROC-021**: If the input has no `test_set.calibration`, then the script shall write `calibration: null` in `evaluation.json`, shall not write `reliability.png`, and shall state "Calibration has not been measured for this model." in the README section.
+- [ ] **EVAL-PROC-022**: When the input has a valid `test_set.calibration`, the script shall write `reliability.png`, plotting for each bin with `count` above 0 its `accuracy` against its `mean_confidence`, together with the line of perfect calibration (accuracy equals confidence) and each plotted bin's count.
+- [ ] **EVAL-PROC-023**: When the input has a valid `test_set.calibration` with at least one bin of 10 or more samples, the script shall state that the model is "over-confident" if the count-weighted mean of (`mean_confidence` − `accuracy`) over bins with 10 or more samples is 0.02 or more, "under-confident" if it is −0.02 or less, and "close to calibrated" otherwise.
+- [ ] **EVAL-PROC-024**: When the input has a valid `test_set.calibration` with at least one bin of 10 or more samples, the interpretive sentence shall name, among bins with 10 or more samples, the bin with the largest absolute difference between `mean_confidence` and `accuracy`, giving its confidence range, its accuracy, and its mean confidence as whole-number percentages.
+- [ ] **EVAL-PROC-025**: If the input has a `test_set.calibration` in which no bin has 10 or more samples, then the interpretive sentence shall state that there are too few test samples per bin to interpret calibration.
+
+## Writing Outputs
+
+- [ ] **EVAL-PROC-026**: The script shall write every output file to a temporary directory, replace the output directory with that temporary directory only after every output file has been written, and update the README only after that replacement; if any step fails, the output directory and the README shall be left as they were before the run.
+- [ ] **EVAL-PROC-027**: After a successful run, the output directory shall contain only the files written by that run.
+- [ ] **EVAL-PROC-028**: When the script updates the README, it shall replace only the text between the `<!-- evaluation:start -->` and `<!-- evaluation:end -->` markers and shall leave every other byte of the README unchanged.
+- [ ] **EVAL-PROC-029**: If the README does not contain exactly one `<!-- evaluation:start -->` marker followed by exactly one `<!-- evaluation:end -->` marker, then the script shall exit non-zero with an error message naming the README, without modifying the output directory or the README.
+- [ ] **EVAL-PROC-030**: When run twice on the same input files with the same installed matplotlib version, the script shall produce byte-identical files in the output directory and a byte-identical README.
+- [ ] **EVAL-PROC-031**: The script shall render figures with matplotlib's `Agg` backend.
+
+## Output Contents
+
+- [ ] **EVAL-DATA-001**: `evaluation.json` shall contain `model_artifact_version`; the test-set total `n`; `accuracy`; `super_population_accuracy`; `chance_baseline`; `macro_precision`, `macro_recall`, and `macro_f1`; `cv_f1_macro_mean` and `cv_f1_macro_std`; `support_min`, `support_max`, and `support_median`; `populations`, a list of objects with `population`, `super_population`, `precision`, `recall`, `f1`, and `support` in the order of `EVAL-PROC-015`; `confused_pairs`, a list of objects with `a`, `b`, `total`, `a_to_b`, `b_to_a`, `a_support`, and `b_support` in the order of `EVAL-PROC-017` and `EVAL-PROC-019`; and `calibration`, either null or an object with `ece`, `bins`, and `interpretation`.
+- [ ] **EVAL-DATA-002**: `metrics.md` shall contain a markdown table with one row per population, in the order of `EVAL-PROC-015`, with columns population, super-population, precision, recall, F1, and n, followed by a macro-average row, with every metric value formatted to 2 decimal places.
+- [ ] **EVAL-DATA-003**: `confusion_matrix.png` shall show the test confusion matrix with cells coloured by row fraction (cell count divided by the row's support), each cell annotated with its raw count, lines separating the super-population blocks, and each axis labelled with population codes grouped under their super-population.
+- [ ] **EVAL-DATA-004**: The README section written by the script shall contain, in this order: the model version; a summary line; the confidence-score definition; the caveats; the metrics table from `metrics.md`; the confusion-matrix heatmap image `reports/evaluation/confusion_matrix.png`; the most-often-confused pairs as a numbered list; and the calibration result (the reliability diagram image and interpretive sentence, or the statement of `EVAL-PROC-021`).
+- [ ] **EVAL-DATA-005**: The README section's summary line shall state test-set accuracy as a whole-number percentage with the chance baseline beside it, super-population accuracy as a whole-number percentage, macro F1 to 2 decimal places, and the cross-validation macro F1 as mean ± std to 2 decimal places.
+- [ ] **EVAL-DATA-006**: The README section shall state the confidence-score definition as "Confidence is the model's probability for the predicted population, out of 26 populations."
+- [ ] **EVAL-DATA-007**: The README section shall state the per-population test support's minimum, maximum, and median, shall name every population with fewer than 5 test samples, and shall state that per-population figures are noisy at these sample sizes.
+- [ ] **EVAL-DATA-008**: The README section shall state that the model uses chromosome 15 only, which limits how well it separates closely related populations.
+
+## Dependencies and Logging
+
+- [ ] **EVAL-PROC-032**: `src/genomic_ancestry_pipeline/evaluation_reporting.py` shall import matplotlib only inside the functions that draw figures, so that importing the module succeeds when matplotlib cannot be imported.
+- [ ] **EVAL-PROC-033**: matplotlib shall be declared only in the `dev` dependency group of `pyproject.toml`, not in the project's main dependencies.
+- [ ] **EVAL-PROC-034**: The script shall emit an `INFO` log line at start containing the run ID and the input source (the S3 prefix or the `--from-dir` path), and one `INFO` log line per output file written.
+- [ ] **EVAL-PROC-035**: If the script fails, then it shall emit an `ERROR` log line containing the operation that failed, the run ID, the exception type, and the error message.
