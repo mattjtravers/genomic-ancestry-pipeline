@@ -3,7 +3,9 @@
 ## Train/Test Split
 
 - [x] **PREP-PROC-001**: The system shall split the `RawSnpDataset` into train (80%) and test (20%) subsets before fitting any statistics, to prevent leakage of test-split information into imputation or feature selection.
-- [x] **PREP-PROC-002**: The train/test split shall be stratified by population label.
+- [ ] **PREP-PROC-002**: The train/test split shall assign to the test subset, for each population label with `n` ≥ 2 samples, `round_half_up(0.2 × n)` of that population's samples, raised to 1 if smaller and lowered to `n − 1` if larger.
+- [ ] **PREP-PROC-012**: The train/test split shall assign every sample of a population label with exactly 1 sample to the train subset.
+- [ ] **PREP-PROC-013**: The train/test split shall choose which of a population's samples go to the test subset by shuffling that population's samples with a generator seeded from `random_state`, so that the same inputs and seed always produce the same assignment.
 - [x] **PREP-PROC-003**: The train/test split shall use a configurable random seed (`random_state` pipeline parameter) for reproducibility.
 - [x] **PREP-DATA-001**: The `CleanSnpDataset` shall carry a `sample_splits` mapping of every `sample_id` to its assigned subset (`"train"` or `"test"`).
 

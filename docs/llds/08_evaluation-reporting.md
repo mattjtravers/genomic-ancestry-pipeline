@@ -10,7 +10,7 @@ Its audience is the Business Analyst and Data Scientist personas, and through th
 
 ## Inputs
 
-The script takes a model run ID and reads two files from that model's artifact bundle (`docs/llds/06_deployment.md` S3 layout, `s3://{PHENO_S3_BUCKET}/models/{run_id}/`):
+The script takes a model run ID, which is required whatever the input source, and reads two files from that model's artifact bundle (`docs/llds/06_deployment.md` S3 layout, `s3://{PHENO_S3_BUCKET}/models/{run_id}/`):
 
 - `evaluation_report.json`: `EvaluationReport` (`folds`, `aggregate`, `test_set`)
 - `label_encoder.json`: class index (as a string) → population code
@@ -40,7 +40,8 @@ All test-set metrics derive from the held-out test confusion matrix `C`, where `
 | F1 (per population) | harmonic mean of precision and recall; 0 when both are 0 |
 | Accuracy | `Σ_i C[i][i] / n` |
 | Super-population accuracy | share of test samples whose predicted population is in the same super-population as their true population: `C` collapsed to a 5 × 5 matrix by summing cells over the grouping below, trace / `n` |
-| Chance baseline | `1 / K`, where `K` is the number of populations (1/26 ≈ 3.8%): the accuracy of guessing uniformly at random |
+| Chance baseline | `1 / K`, where `K` is the number of populations in the label encoder (1/26 ≈ 3.8%): the accuracy of guessing a population uniformly at random |
+| Super-population chance baseline | `1 / S`, where `S` is the number of distinct super-populations among those populations (1/5 = 20%): the accuracy of guessing a super-population uniformly at random |
 | Macro precision, recall, F1 | unweighted mean over all populations |
 
 The zero conventions match scikit-learn's `zero_division=0`, which training uses for its stored F1, so the recomputed F1 matches the stored values exactly.
@@ -59,7 +60,7 @@ The cross-validation macro-F1 is reported as the report's `aggregate.f1_macro_me
 
 Grouping makes confusion between closely related populations show up as blocks on the heatmap's diagonal, distinct from confusion across super-populations.
 
-Super-population accuracy puts the 26-population accuracy in context: most errors stay inside a super-population, between populations that chromosome 15 alone barely separates, and the two figures together show that. The chance baseline shows how far the model is above guessing.
+Super-population accuracy puts the 26-population accuracy in context: most errors stay inside a super-population, between populations that chromosome 15 alone barely separates, and the two figures together show that. Each accuracy is shown beside its own chance baseline, so a reader can see how far the model is above guessing at both levels.
 
 **Most-often-confused pairs.** Confusion is counted for unordered pairs of populations: the pair total for populations *a* and *b* is `C[a][b] + C[b][a]`. The top 5 pairs by total are listed. Each entry shows the two populations, the total, and the split by direction, written `A ↔ B: total (A→B / B→A)`, where `A→B` counts true *A* predicted as *B*. *A* is the population of the larger direction; when both directions are equal, *A* is the alphabetically earlier code. Ties in total are broken by the pair's codes in alphabetical order (earlier code first, then later code), so the list is deterministic. Pairs with a total of 0 are never listed, so the list can be shorter than 5. Each entry also carries both populations' test support.
 
@@ -98,14 +99,14 @@ All outputs go to `reports/evaluation/` in the repository and are committed. Eac
 
 | File | Contents |
 |---|---|
-| `evaluation.json` | The site's data source: `model_artifact_version`, test-set `n`, `accuracy`, `super_population_accuracy`, `chance_baseline`, macro precision/recall/F1, `cv_f1_macro_mean`, `cv_f1_macro_std`, per-population rows (`population`, `super_population`, `precision`, `recall`, `f1`, `support`) in super-population order, `confused_pairs`, `support_min`, `support_max`, `support_median`, and `calibration` (`ece`, `bins`, `interpretation`) or `null` |
+| `evaluation.json` | The site's data source: `model_artifact_version`, `n_populations` (K), test-set `n`, `accuracy`, `chance_baseline`, `super_population_accuracy`, `super_population_chance_baseline`, macro precision/recall/F1, `cv_f1_macro_mean`, `cv_f1_macro_std`, per-population rows (`population`, `super_population`, `precision`, `recall`, `f1`, `support`) in super-population order, `confused_pairs`, `support_min`, `support_max`, `support_median`, and `calibration` (`ece`, `bins`, `interpretation`) or `null` |
 | `metrics.md` | The README table: one row per population in super-population order (population, super-population, precision, recall, F1, n), then a macro-average row, with values to 2 decimals |
 | `confusion_matrix.png` | Heatmap of the test confusion matrix in super-population order. Cells are coloured by row fraction (share of that population's test samples), annotated with raw counts, with lines separating the super-population blocks and each axis label showing its super-population. The title carries the model version. |
 | `reliability.png` | Reliability diagram, written only when calibration is present. The title carries the model version. |
 
 The heatmap is coloured by row fraction, not raw count, because test support differs across populations. Raw-count colouring would make the largest populations' cells the brightest regardless of how well they are classified. The annotated counts keep the absolute numbers visible.
 
-Outputs carry no generation timestamp; `model_artifact_version` identifies what they describe. PNG files are written with matplotlib's headless `Agg` backend and without timestamp metadata. Rerunning on the same report with the same matplotlib version therefore produces identical files and no spurious diff.
+Outputs carry no generation timestamp; `model_artifact_version` identifies what they describe. PNG files are written with matplotlib's headless `Agg` backend, at a fixed figure size (heatmap 12 × 10 inches, reliability diagram 6 × 6 inches) and a fixed 100 dpi, and saved with `metadata={"Software": None}` so the matplotlib version string is not embedded. Rerunning on the same report with the same matplotlib version therefore produces identical files and no spurious diff.
 
 `support_median` is the median of the per-population supports; with an even number of populations it is the mean of the two middle values.
 
@@ -116,8 +117,8 @@ The README has an `## Evaluation` section whose body sits between `<!-- evaluati
 The generated body contains, in order:
 
 1. The model version the figures describe.
-2. A summary line: test-set accuracy over 26 populations, the chance baseline (1/26), accuracy over the 5 super-populations, macro F1, and CV macro-F1 mean ± std.
-3. The confidence score definition: "Confidence is the model's probability for the predicted population, out of 26 populations."
+2. A summary line: test-set accuracy over the K populations beside its chance baseline (1/K), accuracy over the super-populations beside its chance baseline (1/S), macro F1, and CV macro-F1 mean ± std.
+3. The confidence score definition: "Confidence is the model's probability for the predicted population, out of K populations.", with K the number of populations in the label encoder (26 for the current model).
 4. Caveats, each stated plainly:
    - Test-set support per population, from the data: its range and median, naming any population with fewer than 5 test samples. Per-population figures are therefore noisy.
    - The model uses chromosome 15 only, which limits how well it can separate closely related populations.
@@ -128,7 +129,7 @@ The generated body contains, in order:
 
 ## Script and Module
 
-- `bin/07_report_evaluation.py` is a thin command-line entry point: `--run-id` (required), `--bucket` (default `$PHENO_S3_BUCKET`), `--from-dir`, `--out` (default `reports/evaluation`), `--readme` (default `README.md`).
+- `bin/07_report_evaluation.py` is a thin command-line entry point: `--run-id` (required in every mode, including `--from-dir`, so every output is stamped with a model version), `--bucket` (default `$PHENO_S3_BUCKET`), `--from-dir`, `--out` (default `reports/evaluation`), `--readme` (default `README.md`).
 - `src/genomic_ancestry_pipeline/evaluation_reporting.py` holds the logic: input validation, derived metrics, the population grouping, confused pairs, the calibration sentence, and the file writers. The Lambda never imports it. matplotlib is imported inside the plotting functions only, so importing the module for metrics alone needs no plotting library.
 - matplotlib is added to the `dev` dependency group only. It is not added to the inference image (`Dockerfile.predict`) or to the project's main dependencies. Metrics are computed with numpy from the confusion matrix; scikit-learn is not needed.
 - The script logs to stdout per the HLD observability standard: the run ID and source at start, each file written, and on any failure an error line naming the operation, run ID, and cause.

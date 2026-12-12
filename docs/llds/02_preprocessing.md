@@ -12,6 +12,8 @@ The train/test split is owned by this component and applied at the entry point, 
 
 Split ratio: **80% train / 20% test**, stratified by population label. The split is seeded for reproducibility (`random_state` configurable via pipeline parameter).
 
+**Per-population allocation.** Stratification is proportional within each population: a population with `n` samples puts `round_half_up(0.2 × n)` of them in the test split, but always at least 1 and at most `n − 1`, so every population is represented in both splits. A population with a single sample goes entirely to training. Which samples go to test is chosen by shuffling each population's samples with the seeded generator. Each population's test share is therefore within half a sample of 20%, and test support is roughly proportional to population size (for the 1000 Genomes cohorts, about 12 to 23 per population). The overall test count is the sum of the per-population counts, which can differ slightly from 20% of the total.
+
 A single `CleanSnpDataset` is emitted with a per-sample `sample_splits` dict mapping each `sample_id` to `"train"` or `"test"`. Downstream components (feature engineering, model training) are responsible for respecting this mapping — they must fit only on samples marked `"train"`.
 
 ## Pipeline order
@@ -76,6 +78,7 @@ Dosage encoding (0/1/2 = homozygous ref / het / homozygous alt) is applied durin
 |---|---|---|---|
 | Imputation method | Per-variant median | Mean, mode, KNN imputation | Median is robust to rare variants with skewed allele frequencies; simpler than KNN; mode would bias toward reference allele |
 | Missingness filter location | Preprocessing | Feature engineering | Pre-imputation missing rates are only observable here; placing the filter in feature engineering would require leaking raw genotype state across the segment boundary |
+| Per-population test allocation | Proportional per population (`round_half_up(0.2 × n)`, clamped to [1, n − 1]) | Fill a global 20% quota greedily, giving each slot to the population with the most training samples left; scikit-learn `StratifiedShuffleSplit` | The greedy quota fill evens out training counts instead of splitting each population 80/20, leaving small populations with one or two test samples and per-population metrics with no meaning. `StratifiedShuffleSplit` rejects classes too small to appear in both splits. Per-population rounding is simple, keeps every population in both splits, and makes each population's test share predictable from its size. |
 | Split ownership | Preprocessing (first component to fit statistics) | Feature engineering, model training | Splitting here is the earliest safe point; ensures no downstream component accidentally fits on test data |
 | Imputation scope | Training split only | All data together | Prevents leakage of test-split information into imputation statistics |
 | Dosage encoding location | Preprocessing | Feature engineering | Dosage encoding is a data normalization step (0/1/2), not a feature design choice; belongs with cleaning |
