@@ -1,0 +1,197 @@
+# Evaluation Reporting
+
+## Context and Design Philosophy
+
+Training records the raw evaluation of each model in `evaluation_report.json` (`docs/llds/04_model-training.md § Evaluation`): per-fold and held-out test-set confusion matrices and F1 scores, keyed by class index. This component turns that raw record into the evaluation a reader sees: a metrics table and figures in the README, and a JSON summary from which the site build renders a "Model performance" section (`docs/llds/07_ui.md § Model Performance`).
+
+It runs offline, on a developer machine, after a model is trained. It never runs in the training job or the Lambda (HLD tenet: *the inference path computes only what a single prediction needs*). It reads a model's saved artifacts and needs no retrain, so presentation can change without touching the model.
+
+Its audience is the Business Analyst and Data Scientist personas, and through the site, non-specialist demo visitors. Its guiding rule is the HLD tenet *when a figure could mislead a non-specialist, put its caveat next to it*. Every published figure carries the model version it describes. Every per-population figure carries its support. Every caveat that changes how a figure should be read sits next to that figure.
+
+## Inputs
+
+The script takes a model run ID and reads two files from that model's artifact bundle (`docs/llds/06_deployment.md` S3 layout, `s3://{PHENO_S3_BUCKET}/models/{run_id}/`):
+
+- `evaluation_report.json`: `EvaluationReport` (`folds`, `aggregate`, `test_set`)
+- `label_encoder.json`: class index (as a string) → population code
+
+`--from-dir PATH` reads the same two files from a local directory instead of S3, for tests and for operators without bucket access. Reading needs `s3:GetObject` on `models/{run_id}/*` only.
+
+No file in the artifact bundle records the run ID or bundle prefix it belongs to, so the script cannot check that `--from-dir` files came from the run named by `--run-id`. Matching them is the operator's responsibility. When reading from S3 the pairing holds by construction, since the files are fetched from `models/{run_id}/`.
+
+The model version recorded on every output is `models/{run_id}/`, the same form as `PredictionResult.model_artifact_version` (`PRED-PROC-002`), so a published figure and a prediction can be compared by string equality.
+
+**Validation.** Before deriving anything, the script checks the inputs and stops with an error naming the problem if any check fails. Nothing is written on failure.
+
+- `test_set` is present. A report without held-out test metrics has nothing to publish.
+- The label encoder has exactly as many entries as the test confusion matrix has rows, and the matrix is square.
+- Every label is one of the 26 1000 Genomes population codes. The super-population grouping below has to place every label.
+- Per-population F1 recomputed from the test confusion matrix matches the report's `test_set.f1_per_class` to within 1e-9. The confusion matrix is read with rows as true populations and columns as predicted populations (scikit-learn's convention, which training uses). This check confirms both that orientation and the label mapping. If either were wrong, the recomputed F1 values would disagree with the ones training stored.
+
+## Derived Metrics
+
+All test-set metrics derive from the held-out test confusion matrix `C`, where `C[i][j]` counts samples of true population *i* predicted as *j*. With `n` the total count:
+
+| Metric | Definition |
+|---|---|
+| Support (per population) | row sum `Σ_j C[i][j]` |
+| Precision (per population) | `C[i][i] / Σ_k C[k][i]`; 0 when the population is never predicted |
+| Recall (per population) | `C[i][i] / support`; 0 when support is 0 |
+| F1 (per population) | harmonic mean of precision and recall; 0 when both are 0 |
+| Accuracy | `Σ_i C[i][i] / n` |
+| Macro precision, recall, F1 | unweighted mean over all populations |
+
+The zero conventions match scikit-learn's `zero_division=0`, which training uses for its stored F1, so the recomputed F1 matches the stored values exactly.
+
+The cross-validation macro-F1 is reported as the report's `aggregate.f1_macro_mean ± aggregate.f1_macro_std`. These are copied, not recomputed.
+
+**Population order.** Every per-population output (table rows, heatmap axes) is ordered by super-population (AFR, AMR, EAS, EUR, SAS), then alphabetically by code within each one. The grouping is fixed 1000 Genomes reference data, held as a constant in the reporting module:
+
+| Super-population | Populations |
+|---|---|
+| AFR | ACB, ASW, ESN, GWD, LWK, MSL, YRI |
+| AMR | CLM, MXL, PEL, PUR |
+| EAS | CDX, CHB, CHS, JPT, KHV |
+| EUR | CEU, FIN, GBR, IBS, TSI |
+| SAS | BEB, GIH, ITU, PJL, STU |
+
+Grouping makes confusion between closely related populations show up as blocks on the heatmap's diagonal, distinct from confusion across super-populations.
+
+**Most-often-confused pairs.** The top 5 off-diagonal cells of `C` by count. Each entry names the true population, the predicted population, the count, and the true population's support. Ties are broken by true population code, then predicted code, so the list is deterministic. Cells with a count of 0 are never listed, so the list can be shorter than 5.
+
+## Calibration Input
+
+Calibration is optional in the input. A report produced before training records calibration has no `test_set.calibration` key. The script publishes everything else and states that calibration has not been measured for this model.
+
+When present, `test_set.calibration` has this shape. `docs/llds/04_model-training.md` owns its production.
+
+```
+Calibration
+  ece: float                       # expected calibration error, in [0, 1]
+  bins: list[CalibrationBin]       # equal-width bins over max probability [0, 1]
+
+CalibrationBin
+  lower: float                     # inclusive lower edge (upper edge inclusive for the last bin)
+  upper: float
+  count: int                       # test samples whose max probability falls in the bin
+  mean_confidence: float | null    # mean max probability in the bin; null when count is 0
+  accuracy: float | null           # fraction of the bin's samples predicted correctly; null when count is 0
+```
+
+A `calibration` block that is present but malformed stops the script with an error, the same as any other input-validation failure; it is never treated as absent. Malformed means any of: missing or mistyped fields; `ece` outside [0, 1]; bins that are not contiguous, equal-width, and covering exactly [0, 1]; a negative count; `mean_confidence` or `accuracy` null when count is above 0, non-null when count is 0, or outside [0, 1]; or bin counts that do not sum to the test-set total `n`.
+
+From it the script renders a reliability diagram (per bin: accuracy against mean confidence, with the diagonal for perfect calibration and each bin's count shown) and writes one interpretive sentence. The sentence is generated by a fixed rule over bins with at least 10 samples:
+
+- It says the model is **over-confident** when, weighted by count, accuracy falls below mean confidence. It says **under-confident** in the reverse case, and **close to calibrated** when the weighted gap is under 0.02.
+- It names the confidence range of the bin with the largest absolute gap, for example "most over-confident between 60% and 70% confidence (accuracy 41% vs 65% predicted)".
+- If no bin has 10 samples, the sentence says there are too few test samples per bin to interpret.
+
+## Outputs
+
+All outputs go to `reports/evaluation/` in the repository and are committed. Each run replaces the whole directory, removing stale files, so its contents always describe one model.
+
+**Write order.** The script builds every output in a temporary directory first. Only when all of them have been written does it replace `reports/evaluation/` with the temporary directory, and only after that does it update the README section. A failure at any earlier point leaves both `reports/evaluation/` and the README exactly as they were.
+
+| File | Contents |
+|---|---|
+| `evaluation.json` | The site's data source: `model_artifact_version`, test-set `n`, `accuracy`, macro precision/recall/F1, `cv_f1_macro_mean`, `cv_f1_macro_std`, per-population rows (`population`, `super_population`, `precision`, `recall`, `f1`, `support`) in super-population order, `confused_pairs`, `support_min`, `support_max`, `support_median`, and `calibration` (`ece`, `bins`, `interpretation`) or `null` |
+| `metrics.md` | The README table: one row per population in super-population order (population, super-population, precision, recall, F1, n), then a macro-average row, with values to 2 decimals |
+| `confusion_matrix.png` | Heatmap of the test confusion matrix in super-population order. Cells are coloured by row fraction (share of that population's test samples), annotated with raw counts, with lines separating the super-population blocks and each axis label showing its super-population. The title carries the model version. |
+| `reliability.png` | Reliability diagram, written only when calibration is present. The title carries the model version. |
+
+The heatmap is coloured by row fraction, not raw count, because test support differs across populations. Raw-count colouring would make the largest populations' cells the brightest regardless of how well they are classified. The annotated counts keep the absolute numbers visible.
+
+Outputs carry no generation timestamp; `model_artifact_version` identifies what they describe. PNG files are written with matplotlib's headless `Agg` backend and without timestamp metadata. Rerunning on the same report with the same matplotlib version therefore produces identical files and no spurious diff.
+
+`support_median` is the median of the per-population supports; with an even number of populations it is the mean of the two middle values.
+
+## README Section
+
+The README has an `## Evaluation` section whose body sits between `<!-- evaluation:start -->` and `<!-- evaluation:end -->` markers. The script replaces everything between the markers and touches nothing else in the README. If the markers are missing, or appear more than once, the script stops with an error and writes nothing.
+
+The generated body contains, in order:
+
+1. The model version the figures describe.
+2. A summary line: test-set accuracy, macro F1, and CV macro-F1 mean ± std.
+3. The confidence score definition: "Confidence is the model's probability for the predicted population, out of 26 populations."
+4. Caveats, each stated plainly:
+   - Test-set support per population, from the data: its range and median, naming any population with fewer than 5 test samples. Per-population figures are therefore noisy.
+   - The model uses chromosome 15 only, which limits how well it can separate closely related populations.
+5. The metrics table (contents of `metrics.md`).
+6. The confusion-matrix heatmap (`reports/evaluation/confusion_matrix.png`).
+7. The most-often-confused pairs, as a numbered list ("TSI predicted as GBR — 10 of 28 TSI test samples").
+8. Calibration: the reliability diagram and its interpretive sentence, or "Calibration has not been measured for this model."
+
+## Script and Module
+
+- `bin/07_report_evaluation.py` is a thin command-line entry point: `--run-id` (required), `--bucket` (default `$PHENO_S3_BUCKET`), `--from-dir`, `--out` (default `reports/evaluation`), `--readme` (default `README.md`).
+- `src/genomic_ancestry_pipeline/evaluation_reporting.py` holds the logic: input validation, derived metrics, the population grouping, confused pairs, the calibration sentence, and the file writers. The Lambda never imports it. matplotlib is imported inside the plotting functions only, so importing the module for metrics alone needs no plotting library.
+- matplotlib is added to the `dev` dependency group only. It is not added to the inference image (`Dockerfile.predict`) or to the project's main dependencies. Metrics are computed with numpy from the confusion matrix; scikit-learn is not needed.
+- The script logs to stdout per the HLD observability standard: the run ID and source at start, each file written, and on any failure an error line naming the operation, run ID, and cause.
+
+## Operator Steps
+
+**Stage 1: publish the current model's evaluation (no retrain).**
+
+1. `uv sync` (installs matplotlib in the dev group).
+2. `uv run python bin/07_report_evaluation.py --run-id 20260520-3c1123`. Needs `s3:GetObject` on `models/20260520-3c1123/*`, or pass `--from-dir` with local copies of the two files.
+3. Review `reports/evaluation/` and the README diff, then commit them.
+4. Deploy the inference stack so live predictions carry variant coverage (`docs/llds/05_prediction.md`): `sam build`, then `sam deploy --no-execute-changeset`, review the changeset, and execute it. The deploy needs the permissions in `docs/llds/06_deployment.md`.
+5. `PHENO_API_ENDPOINT=… bash bin/06_precompute_samples.sh`, then commit the regenerated `samples/*.result.json`.
+6. Push to `main`. CI's deploy job rebuilds the site, including the Model performance section from `reports/evaluation/evaluation.json`.
+
+**Stage 2: one retrain with calibration recorded.**
+
+1. Land the training changes that save test-set calibration (`docs/llds/04_model-training.md`), then retrain with `bin/03_train.sh`, which produces a new run ID.
+2. `uv run python bin/07_report_evaluation.py --run-id <new run ID>`. Review the calibration sentence and ECE, then commit.
+3. Deploy with `ModelRunId=<new run ID>`, rerun `bin/06_precompute_samples.sh`, commit, and push. The site's figures and the sample results then describe the same model.
+4. If calibration is poor (see Open Questions), a proposal for temperature scaling goes to the project owner before any implementation.
+
+## Deferred: Split-Conformal Prediction Sets
+
+**What.** Instead of a single label, each prediction carries the set of populations that contains the true population with probability at least 1 − α. With α = 0.10, that is "90% of the time, the true population is in this set". A confident sample gets a set of one; an ambiguous one gets several, typically within one super-population.
+
+**How.**
+
+1. During training, collect each sample's out-of-fold CV probabilities. Every training sample is scored by the fold model that did not see it.
+2. Compute the nonconformity score `s = 1 − p(true population)`.
+3. Take the threshold `q̂` as the ⌈(m+1)(1−α)⌉/m empirical quantile of the `m` scores. Save it in the artifact bundle.
+4. At inference, the prediction set is every population with `p ≥ 1 − q̂`. That is one comparison per class, so it fits the inference-path tenet.
+5. Validate on the held-out test set: report empirical coverage (target ≥ 90%) and the mean set size, overall and per super-population.
+
+Out-of-fold scores come from the fold models, not the final all-data model. The guarantee therefore holds approximately for the final model, which is why test-set coverage is checked rather than assumed.
+
+**Effort.** One retrain (out-of-fold probabilities and the threshold in training). An artifact addition (`conformal.json`), an additive `PredictionResult` field (`prediction_set`), a site display, and an Evaluation Reporting addition (coverage and mean set size). It touches segments 04, 05, 07 and 08, roughly the size of Stage 2 again.
+
+**Payoff.** It replaces "72% confident" with a statement a non-specialist can check against reality ("the true population is in this set 90% of the time"). It makes the model's real ambiguity visible: at the current accuracy (about 35%), many sets would span several populations of one super-population, which is an honest picture of what chromosome 15 alone can resolve. Coverage is guaranteed regardless of calibration, so it complements temperature scaling rather than requiring it.
+
+No EARS specs are written for this until it is scheduled.
+
+## Decisions & Alternatives
+
+| Decision | Chosen | Alternatives Considered | Rationale |
+|---|---|---|---|
+| Where figures are computed | Offline script over the saved `evaluation_report.json` | In the training job; in the browser | See `docs/high-level-design.md § Key Design Decisions` (Evaluation reporting). Training stores the raw matrices once; presentation changes need no retrain and no SageMaker run. |
+| Metric computation | numpy, from the test confusion matrix | scikit-learn `classification_report` on stored predictions | The current report stores the confusion matrix, not per-sample predictions, and every requested metric is a function of the matrix. numpy avoids a scikit-learn dependency for a report script. |
+| Guarding the matrix reading | Recompute per-population F1 and require it to equal the stored values | Trust the orientation and label order | A transposed matrix or shifted label mapping would silently swap precision and recall or mislabel populations. The stored F1 is an independent check already in the input. |
+| Output location | Committed `reports/evaluation/` | Upload to S3; generate in CI | The README needs the PNGs in the repository, and committing them makes every change to published figures reviewable in a diff. Generating in CI would make site deploys depend on S3 access. |
+| README update | Script replaces a marked block | Hand-copy the table; link to `metrics.md` | Hand-copying drifts from the data; GitHub cannot inline one markdown file into another. Markers confine the script to its own section. |
+| Heatmap colour scale | Row fraction, annotated with counts | Raw counts | Test support varies by population, so raw counts emphasise size, not error. |
+| Population order | Super-population, then code | Label-encoder (alphabetical) order | Alphabetical order scatters related populations, so within-super-population confusion is invisible. |
+| Missing calibration | Publish everything else and say calibration is not measured | Fail; omit silently | The current model predates calibration recording and must be publishable without a retrain. Saying so, rather than omitting it, follows the caveat tenet. |
+| Calibration sentence | Fixed rule over bins with ≥ 10 samples | Hand-written per model | A rule keeps the sentence consistent with the diagram and reproducible. The 10-sample floor keeps near-empty bins from driving the claim. |
+
+## Open Questions & Future Decisions
+
+### Deferred
+1. Split-conformal prediction sets — see § Deferred: Split-Conformal Prediction Sets.
+2. Threshold for "poor" calibration that triggers a temperature-scaling proposal. The working figure is ECE above 0.05, or any bin with at least 10 samples whose gap exceeds 0.10. To be confirmed when the first calibration measurement exists.
+3. Temperature scaling, fit on out-of-fold CV probabilities. Proposed only if calibration is poor; requires approval before implementation.
+
+## References
+
+- `docs/high-level-design.md § Tenets`, `§ Key Design Decisions` — offline reporting, confidence-score meaning
+- `docs/llds/04_model-training.md` — produces `evaluation_report.json` and, from Stage 2, `test_set.calibration`
+- `docs/llds/05_prediction.md` — `model_artifact_version` format
+- `docs/llds/07_ui.md § Model Performance` — consumes `evaluation.json`
+- `docs/llds/06_deployment.md` — S3 artifact layout, deploy permissions
