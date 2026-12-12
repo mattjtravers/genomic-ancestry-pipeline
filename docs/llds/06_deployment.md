@@ -29,6 +29,8 @@ s3://{bucket}/
       imputation_medians.json
       evaluation_report.json
       label_encoder.json
+      test_predictions.json    ← training output for offline analysis; not read by inference
+      oof_predictions.json     ← training output for offline analysis; not read by inference
   logs/
     training/
     inference/

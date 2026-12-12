@@ -17,7 +17,7 @@ The script takes a model run ID, which is required whatever the input source, an
 
 `--from-dir PATH` reads the same two files from a local directory instead of S3, for tests and for operators without bucket access. Reading needs `s3:GetObject` on `models/{run_id}/*` only.
 
-No file in the artifact bundle records the run ID or bundle prefix it belongs to, so the script cannot check that `--from-dir` files came from the run named by `--run-id`. Matching them is the operator's responsibility. When reading from S3 the pairing holds by construction, since the files are fetched from `models/{run_id}/`.
+Bundles from runs trained before the model version was recorded have no field naming the run, and the script does not yet check the `model_artifact_version` that newer bundles carry in `evaluation_report.json` (`docs/llds/04_model-training.md § Final Test-Set Evaluation`; see Open Questions). Matching `--from-dir` files to `--run-id` is therefore the operator's responsibility. When reading from S3 the pairing holds by construction, since the files are fetched from `models/{run_id}/`.
 
 The model version recorded on every output is `models/{run_id}/`, the same form as `PredictionResult.model_artifact_version` (`PRED-PROC-002`), so a published figure and a prediction can be compared by string equality.
 
@@ -158,7 +158,7 @@ The generated body contains, in order:
 
 **How.**
 
-1. During training, collect each sample's out-of-fold CV probabilities. Every training sample is scored by the fold model that did not see it.
+1. Start from each training sample's out-of-fold CV probabilities, which training saves in `oof_predictions.json` (`docs/llds/04_model-training.md § Model Artifact`). Every training sample is scored by the fold model that did not see it.
 2. Compute the nonconformity score `s = 1 − p(true population)`.
 3. Take the threshold `q̂` as the ⌈(m+1)(1−α)⌉/m empirical quantile of the `m` scores. Save it in the artifact bundle.
 4. At inference, the prediction set is every population with `p ≥ 1 − q̂`. That is one comparison per class, so it fits the inference-path tenet.
@@ -166,7 +166,7 @@ The generated body contains, in order:
 
 Out-of-fold scores come from the fold models, not the final all-data model. The guarantee therefore holds approximately for the final model, which is why test-set coverage is checked rather than assumed.
 
-**Effort.** One retrain (out-of-fold probabilities and the threshold in training). An artifact addition (`conformal.json`), an additive `PredictionResult` field (`prediction_set`), a site display, and an Evaluation Reporting addition (coverage and mean set size). It touches segments 04, 05, 07 and 08, roughly the size of Stage 2 again.
+**Effort.** No retrain: the threshold is computed offline from a bundle's `oof_predictions.json` and saved beside it (`conformal.json`). Then an additive `PredictionResult` field (`prediction_set`), a site display, and an Evaluation Reporting addition (coverage and mean set size, checked against `test_predictions.json`). It touches segments 05, 07 and 08, and the bundle layout in 06.
 
 **Payoff.** It replaces "72% confident" with a statement a non-specialist can check against reality ("the true population is in this set 90% of the time"). It makes the model's real ambiguity visible: at the current accuracy (about 35%), many sets would span several populations of one super-population, which is an honest picture of what chromosome 15 alone can resolve. Coverage is guaranteed regardless of calibration, so it complements temperature scaling rather than requiring it.
 
@@ -193,7 +193,8 @@ No EARS specs are written for this until it is scheduled.
 ### Deferred
 1. Split-conformal prediction sets — see § Deferred: Split-Conformal Prediction Sets.
 2. Threshold for "poor" calibration that triggers a temperature-scaling proposal. The working figure is ECE above 0.05, or any bin with at least 10 samples whose gap exceeds 0.10. To be confirmed when the first calibration measurement exists.
-3. Temperature scaling, fit on out-of-fold CV probabilities. Proposed only if calibration is poor; requires approval before implementation.
+3. Temperature scaling, fit on out-of-fold CV probabilities (`oof_predictions.json`, `docs/llds/04_model-training.md § Model Artifact`). Proposed only if calibration is poor; requires approval before implementation.
+4. Checking `--from-dir` inputs against `--run-id`: when `evaluation_report.json` carries `model_artifact_version`, the script could require it to equal `models/{run_id}/` and fail otherwise. Not yet specified.
 
 ## References
 

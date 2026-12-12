@@ -23,13 +23,18 @@ XGBoost (`xgboost.XGBClassifier`) with the following default hyperparameters (al
 
 ### Cross-Validation
 
-K-fold cross-validation with **k=5** (configurable). Each fold:
-1. Splits samples into train/validation sets (stratified by population label)
-2. Trains XGBoost on train split
-3. Evaluates on validation split: computes per-class F1-score and generates a confusion matrix
-4. Records fold metrics
+K-fold cross-validation with **k=5** (configurable), over the training split only. Each fold:
+1. Splits the training-split samples into fold-train and validation sets (stratified by population label)
+2. Trains XGBoost on the fold-train set, early-stopping on the validation set
+3. Predicts class probabilities for the validation set; the predicted class is the most probable one
+4. Computes per-class F1-score and a confusion matrix from those predictions, and records them
+5. Records each validation sample's probabilities as its out-of-fold prediction
+
+Because the folds partition the training split, every training-split sample receives exactly one out-of-fold prediction, from the one fold model that did not train on it. No test-split row is passed to any model, for fitting, early stopping or prediction, at any point during cross-validation.
 
 Final reported metrics are the mean and standard deviation across all folds.
+
+**Out-of-fold predictions** are kept for post-hoc work that must not touch the test split: fitting a calibration correction such as temperature scaling, or a conformal threshold (`docs/llds/08_evaluation-reporting.md § Deferred`). They are mildly optimistic: each fold's early stopping chooses its number of rounds by watching the same validation samples it then predicts, so the out-of-fold loss is somewhat lower than truly unseen data would give. That is acceptable for fitting a single temperature parameter, but any calibration fitted on them is checked on the held-out test split rather than assumed.
 
 The final production model is then retrained on **all training-split samples** using the mean `n_estimators` from early stopping across folds.
 
@@ -58,20 +63,34 @@ The confusion matrix and F1-scores are the primary evaluation artefacts for the 
 
 ## Final Test-Set Evaluation
 
-After the final model is retrained on all training-split samples, it is evaluated once on the held-out test split (20% of data, defined in PREP-PROC-001). This is the definitive evaluation reported to the Business Analyst and Data Scientist personas.
+After the final model is retrained on all training-split samples, it is evaluated once on the held-out test split (about 20% of each population, defined in `docs/llds/02_preprocessing.md § Train/Test Split`). This is the definitive evaluation reported to the Business Analyst and Data Scientist personas.
 
-Test-set metrics added to the `EvaluationReport`:
+The final model predicts class probabilities for every test sample in a single call. The predicted class is the most probable one. From these come the test-set metrics, and the probabilities themselves are saved (`test_predictions.json`, § Model Artifact).
 
 ```
 EvaluationReport
-  ...
+  model_artifact_version: str | None   # "models/{run_id}/"; None in reports from before it was recorded
+  folds: list[FoldResult]
+  aggregate: AggregateMetrics
   test_set: TestSetMetrics
 
 TestSetMetrics
   f1_per_class: dict[str, float]
   f1_macro: float
   confusion_matrix: list[list[int]]
+  calibration: Calibration | None      # None in reports from before calibration was recorded
 ```
+
+**Calibration.** Calibration measures whether the confidence score means what it says: among predictions made with about 70% confidence, about 70% should be right. It is computed from the test-set probabilities, with the shape `docs/llds/08_evaluation-reporting.md § Calibration Input` defines:
+
+- Each test sample's *confidence* is its largest class probability, and it is *correct* when that class is its true population.
+- Samples are grouped into 10 equal-width bins by confidence: bin *i* covers `[i/10, (i+1)/10)`, except the last, which covers `[0.9, 1.0]` so a confidence of exactly 1 is counted.
+- Each bin records its `lower` and `upper` edges, `count`, `mean_confidence` (mean confidence of its samples) and `accuracy` (fraction of its samples that are correct). The last two are null for an empty bin.
+- `ece` (expected calibration error) is the count-weighted mean gap between accuracy and confidence: `Σ (count / n) · |accuracy − mean_confidence|` over non-empty bins, where `n` is the number of test samples.
+
+Ten bins is the usual choice for reliability diagrams. With about 500 test samples, the bins holding most predictions have enough samples to read, while the 08 reporting rule ignores bins with fewer than 10 samples. Because the saved test probabilities keep every sample, a different binning can be computed later without retraining.
+
+**Model version.** The training job knows its run ID, so it writes `model_artifact_version` (`models/{run_id}/`, the form `PredictionResult` uses, `docs/llds/05_prediction.md`) into `evaluation_report.json` and both prediction files. A file copied out of the bundle then still says which model it describes.
 
 The test split is used exactly once — after all training and CV decisions are finalised — to prevent optimistic bias from repeated test-set evaluation.
 
@@ -82,10 +101,34 @@ The model artifact bundle persisted to S3 contains:
 - `model.json` — XGBoost booster in JSON format
 - `feature_registry.json` — `FeatureRegistry` from feature engineering
 - `imputation_medians.json` — per-variant medians from preprocessing
-- `evaluation_report.json` — cross-validation results
+- `evaluation_report.json` — `EvaluationReport`: cross-validation and held-out test results, calibration, and the model version
 - `label_encoder.json` — maps integer class indices to population label strings
+- `test_predictions.json` — the final model's class probabilities for every held-out test sample
+- `oof_predictions.json` — the out-of-fold class probabilities for every training-split sample
 
-This bundle is the sole input to the prediction component. No other pipeline stage is needed at inference time.
+The first five files are the sole input to the prediction component; no other pipeline stage is needed at inference time. The two prediction files are training outputs for offline analysis (calibration, temperature scaling, conformal prediction, test-split membership). Inference never reads them.
+
+Both prediction files have the same shape, with rows in feature-matrix sample order and probabilities in label-encoder order:
+
+```
+TestPredictions
+  model_artifact_version: str          # "models/{run_id}/"
+  predictions: list[SamplePrediction]
+
+OofPredictions
+  model_artifact_version: str
+  predictions: list[OofSamplePrediction]
+
+SamplePrediction
+  sample_id: str                       # 1000 Genomes individual ID
+  population: str                      # true population code
+  probabilities: list[float]           # one per class, index i ↔ label_encoder.json["i"]
+
+OofSamplePrediction (SamplePrediction plus)
+  fold: int                            # index of the CV fold whose model predicted it
+```
+
+Recording `sample_id` names the individuals in each split. They are public 1000 Genomes identifiers, and naming them lets later tools check test-split membership directly rather than by reproducing the confusion matrix.
 
 ## Decisions & Alternatives
 
@@ -95,6 +138,10 @@ This bundle is the sole input to the prediction component. No other pipeline sta
 | Cross-validation | Stratified k-fold (k=5) | Hold-out split, leave-one-out | k=5 balances variance reduction with compute cost; stratification preserves class distribution in small cohorts |
 | Final model training | Retrain on all data | Use best fold's model | All-data retraining maximises information use; early stopping round mean prevents overfitting |
 | Artifact format | JSON bundle | Pickle, ONNX | JSON is human-readable and portable; pickle has security and version concerns; ONNX is unnecessary for a single-framework pipeline |
+| Saving per-sample probabilities | Separate `test_predictions.json` and `oof_predictions.json` in the bundle | Inside `evaluation_report.json`; summary metrics only | The report stays small and readable for the reporting script and for people; per-sample probabilities let calibration be re-binned, a calibration correction or conformal threshold be fitted, and split membership be checked, all without a retrain. |
+| Data for post-hoc calibration | Out-of-fold CV probabilities | The held-out test split; a separate calibration split | Fitting on the test split would spend it; a further split would shrink training. Out-of-fold probabilities cover every training sample at no extra cost; their mild early-stopping optimism is the trade-off, and any correction is checked on the test split. |
+| Calibration binning | 10 equal-width bins over max probability, ECE count-weighted | Equal-count (adaptive) bins; 15 or 20 bins | Equal-width bins give a reliability diagram that reads directly against the diagonal and match the reporting format; with about 500 test samples more bins would leave most of them nearly empty. |
+| Proving held-out test usage | No test-split row reaches any model during CV, checked by row | Counting probability calls | Counting calls stops working once folds predict probabilities too; checking rows tests the property itself. |
 
 ## Open Questions & Future Decisions
 
@@ -105,6 +152,7 @@ This bundle is the sole input to the prediction component. No other pipeline sta
 
 ### Deferred
 1. Hyperparameter optimisation — manual defaults are sufficient for the SDD demo; HPO via SageMaker Experiments can be added later
+2. Calibration correction (temperature scaling fitted on `oof_predictions.json`) — proposed only if measured calibration is poor; see `docs/llds/08_evaluation-reporting.md § Open Questions`
 
 ## References
 
