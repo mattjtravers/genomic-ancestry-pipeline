@@ -7,7 +7,7 @@
 // latest action wins — starting one aborts the previous action's fetch and any
 // late response from a superseded action is dropped.
 
-import { populationLabel } from "./populations.js";
+import { POPULATIONS, populationLabel } from "./populations.js";
 import { checkFileMeta, checkFileText } from "./vcf.js";
 
 const MESSAGES = {
@@ -16,6 +16,20 @@ const MESSAGES = {
   notConfigured: "The prediction service is not configured.",
   busy: "The demo is busy right now — please try again in a few seconds.",
 };
+
+const NOTES = {
+  lowCoverage:
+    "Under half of the model's variants were observed — missing values were filled with training "
+    + "averages, which pull the prediction toward the training population mix. Treat this "
+    + "prediction with caution.",
+  otherModel: "This result came from a different model version than the performance figures below.",
+  synthetic:
+    "Synthetic illustrative profile — not a real person. Its confidence is not representative of "
+    + "the model's accuracy; see Model performance below.",
+};
+
+// Below this fraction of registry variants observed, the prediction leans on imputed medians.
+const LOW_COVERAGE = 0.5;
 
 // @spec UI-UI-015
 const ERROR_CODE_MESSAGES = {
@@ -49,9 +63,18 @@ const ui = {
   phenotype: $("result-phenotype"),
   confidence: $("result-confidence"),
   confidenceBar: $("result-confidence-bar"),
+  confidenceNote: $("result-confidence-note"),
+  top: $("result-top"),
+  coverage: $("result-coverage"),
+  coverageWarning: $("result-coverage-warning"),
+  versionNote: $("result-version-note"),
+  provenance: $("result-provenance"),
   chart: $("marker-chart"),
   tableBody: document.querySelector("#marker-table tbody"),
 };
+
+// The model version the build wrote into the Model performance section, if any.
+const PAGE_MODEL_VERSION = document.getElementById("model-performance")?.dataset.modelVersion ?? null;
 
 // ── Logging ───────────────────────────────────────────────────────────────────
 
@@ -110,14 +133,75 @@ function percent(score) {
   return Math.round(Number.parseFloat((score * 100).toPrecision(12)));
 }
 
-// @spec UI-UI-011, UI-UI-012, UI-UI-032, UI-UI-060
-function renderResult(result, sourceText) {
+const shownPercent = (p) => {
+  const pct = percent(p);
+  return pct === 0 && p > 0 ? "<1%" : `${pct}%`;
+};
+
+/**
+ * The three most likely populations, then "other" so the visible numbers add to 100.
+ * @spec UI-UI-062, UI-UI-063, UI-UI-064, UI-UI-065, UI-UI-066, UI-UI-067
+ */
+function renderTopPopulations(probabilities) {
+  const ranked = Object.entries(probabilities || {}).sort(
+    ([codeA, a], [codeB, b]) => b - a || (codeA < codeB ? -1 : codeA > codeB ? 1 : 0),
+  );
+  const top = ranked.slice(0, 3);
+  const items = top.map(([code, p]) => {
+    const li = document.createElement("li");
+    const span = document.createElement("span");
+    span.dataset.code = code;
+    span.title = Object.hasOwn(POPULATIONS, code) ? POPULATIONS[code] : code;
+    span.textContent = code;
+    li.append(span, document.createTextNode(` ${shownPercent(p)}`));
+    return li;
+  });
+  if (ranked.length > 3) {
+    const rest = ranked.slice(3).reduce((sum, [, p]) => sum + p, 0);
+    const other = Math.max(0, 100 - top.reduce((sum, [, p]) => sum + percent(p), 0));
+    const li = document.createElement("li");
+    li.textContent = `other ${other === 0 && rest > 0 ? "<1%" : `${other}%`}`;
+    items.push(li);
+  }
+  ui.top.replaceChildren(...items);
+}
+
+/**
+ * "N of M model variants observed…", plus a caution under half coverage.
+ * @spec UI-UI-068, UI-UI-069, UI-UI-070, UI-UI-071
+ */
+function renderCoverage(result) {
+  const { variants_observed: observed, variants_total: total, variant_coverage: coverage } = result;
+  const known = [observed, total, coverage].every((v) => typeof v === "number");
+  const fmt = (n) => n.toLocaleString("en-US");
+  ui.coverage.textContent = known
+    ? `${fmt(observed)} of ${fmt(total)} model variants observed; the rest imputed from training medians.`
+    : "";
+  ui.coverage.hidden = !known;
+  ui.coverageWarning.textContent = NOTES.lowCoverage;
+  ui.coverageWarning.hidden = !(known && coverage < LOW_COVERAGE);
+}
+
+// @spec UI-UI-011, UI-UI-012, UI-UI-032, UI-UI-060, UI-UI-061, UI-UI-072, UI-UI-073
+function renderResult(result, sourceText, { live = false, entry = null } = {}) {
   ui.message.textContent = "";
   ui.source.textContent = sourceText;
+  ui.provenance.textContent = entry?.kind === "synthetic" ? NOTES.synthetic : "";
+  ui.provenance.hidden = entry?.kind !== "synthetic";
+  const otherModel = live && PAGE_MODEL_VERSION !== null
+    && result.model_artifact_version !== PAGE_MODEL_VERSION;
+  ui.versionNote.textContent = otherModel ? NOTES.otherModel : "";
+  ui.versionNote.hidden = !otherModel;
+
   ui.phenotype.textContent = populationLabel(result.predicted_phenotype);
   const pct = percent(result.confidence_score);
   ui.confidence.textContent = `${pct}%`;
   ui.confidenceBar.setAttribute("value", String(pct));
+  const k = Object.keys(result.class_probabilities || {}).length;
+  ui.confidenceNote.textContent =
+    `The model's probability for the predicted population, out of ${k} populations.`;
+  renderTopPopulations(result.class_probabilities);
+  renderCoverage(result);
 
   const markers = [...(result.top_markers || [])];
   ui.tableBody.replaceChildren(
@@ -208,7 +292,7 @@ function handleHttpError(status, bodyText) {
 }
 
 // @spec UI-UI-008, UI-UI-010, UI-UI-024, UI-UI-026, UI-UI-046, UI-UI-053
-async function livePredict(action, { text, filename, sizeBytes, input }) {
+async function livePredict(action, { text, filename, sizeBytes, input, entry = null }) {
   action.live = true;
   syncControls();
   log("INFO", "predict_request_sent", { input, filename, size_bytes: sizeBytes });
@@ -232,11 +316,12 @@ async function livePredict(action, { text, filename, sizeBytes, input }) {
       return;
     }
     const result = JSON.parse(bodyText);
-    renderResult(result, "Live prediction");
+    renderResult(result, "Live prediction", { live: true, entry });
     log("INFO", "live_result_rendered", {
       phenotype: result.predicted_phenotype,
       confidence: result.confidence_score,
       markers: (result.top_markers || []).length,
+      variant_coverage: typeof result.variant_coverage === "number" ? result.variant_coverage : null,
     });
   } catch (err) {
     if (!isCurrent(action)) return; // superseded: its abort is expected, not an error
@@ -303,7 +388,7 @@ async function onSampleSelected(entry) {
     return;
   }
   if (!isCurrent(action)) return;
-  renderResult(result, `Precomputed result for ${entry.label}`);
+  renderResult(result, `Precomputed result for ${entry.label}`, { entry });
   log("INFO", "precomputed_result_rendered", {
     sample: entry.label, phenotype: result.predicted_phenotype, confidence: result.confidence_score,
   });
@@ -331,7 +416,7 @@ async function fallBackToLive(action, entry) {
   if (!isCurrent(action)) return;
   // Bundled samples are pre-validated fixtures: no browser-side checks.
   await livePredict(action, {
-    text, filename: entry.vcf, sizeBytes: new Blob([text]).size, input: "sample",
+    text, filename: entry.vcf, sizeBytes: new Blob([text]).size, input: "sample", entry,
   });
 }
 

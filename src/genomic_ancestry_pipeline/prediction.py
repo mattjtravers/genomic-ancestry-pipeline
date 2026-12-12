@@ -159,7 +159,8 @@ def _build_feature_vector(
 # @spec PRED-PROC-001, PRED-PROC-002, PRED-PROC-003, PRED-PROC-004, PRED-PROC-005,
 #       PRED-PROC-006, PRED-PROC-007, PRED-PROC-008, PRED-PROC-009, PRED-PROC-010,
 #       PRED-PROC-012, PRED-PROC-013, PRED-PROC-015, PRED-PROC-016, PRED-PROC-017,
-#       PRED-PROC-018, PRED-PROC-019, PRED-PROC-021, PRED-DATA-001, PRED-DATA-002
+#       PRED-PROC-018, PRED-PROC-019, PRED-PROC-021, PRED-DATA-001, PRED-DATA-002,
+#       PRED-DATA-003, PRED-DATA-004, PRED-DATA-005, PRED-PROC-024
 def predict(
     vcf_bytes: bytes,
     artifact: dict,
@@ -300,6 +301,9 @@ def predict(
         class_probabilities=class_probabilities,
         top_markers=top_markers,
         model_artifact_version=model_artifact_version,
+        variants_observed=n_present,
+        variants_total=n_registry,
+        variant_coverage=n_present / n_registry,
     )
 
     logger.info(

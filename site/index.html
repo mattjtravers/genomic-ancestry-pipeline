@@ -47,15 +47,24 @@
 
       <div id="result" hidden>
         <p id="result-source" class="source"></p>
+        <p id="result-provenance" class="note" hidden></p>
+        <p id="result-version-note" class="warning" hidden></p>
         <dl class="summary">
           <dt>Predicted population</dt>
           <dd id="result-phenotype" class="phenotype"></dd>
           <dt>Confidence</dt>
-          <dd class="confidence">
-            <progress id="result-confidence-bar" max="100" value="0"></progress>
-            <span id="result-confidence"></span>
+          <dd>
+            <div class="confidence">
+              <progress id="result-confidence-bar" max="100" value="0"></progress>
+              <span id="result-confidence"></span>
+            </div>
+            <p id="result-confidence-note" class="note"></p>
           </dd>
+          <dt>Most likely populations</dt>
+          <dd><ol id="result-top" class="top-populations"></ol></dd>
         </dl>
+        <p id="result-coverage" class="note" hidden></p>
+        <p id="result-coverage-warning" class="warning" role="note" hidden></p>
 
         <h3>Top contributing markers</h3>
         <div class="chart-wrap">
@@ -71,6 +80,8 @@
         </div>
       </div>
     </section>
+
+    <div id="model-performance-placeholder"></div>
   </main>
 </body>
 </html>

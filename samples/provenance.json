@@ -1,0 +1,5 @@
+{
+  "sample_snp_1.vcf": {"kind": "synthetic"},
+  "sample_snp_2.vcf": {"kind": "synthetic"},
+  "sample_snp_3.vcf": {"kind": "synthetic"}
+}

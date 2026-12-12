@@ -1,0 +1,275 @@
+{
+  "model_artifact_version": "models/20260520-3c1123/",
+  "n_populations": 26,
+  "n": 501,
+  "accuracy": 0.34930139720558884,
+  "chance_baseline": 0.038461538461538464,
+  "super_population_accuracy": 0.8962075848303394,
+  "super_population_chance_baseline": 0.2,
+  "macro_precision": 0.3296160686295072,
+  "macro_recall": 0.35571842890730393,
+  "macro_f1": 0.31992987272909024,
+  "cv_f1_macro_mean": 0.35583666691223376,
+  "cv_f1_macro_std": 0.02347236965987173,
+  "support_min": 1,
+  "support_max": 34,
+  "support_median": 21,
+  "populations": [
+    {
+      "population": "ACB",
+      "super_population": "AFR",
+      "precision": 0.3333333333333333,
+      "recall": 0.2222222222222222,
+      "f1": 0.26666666666666666,
+      "support": 18
+    },
+    {
+      "population": "ASW",
+      "super_population": "AFR",
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "support": 1
+    },
+    {
+      "population": "ESN",
+      "super_population": "AFR",
+      "precision": 0.4583333333333333,
+      "recall": 0.5238095238095238,
+      "f1": 0.4888888888888889,
+      "support": 21
+    },
+    {
+      "population": "GWD",
+      "super_population": "AFR",
+      "precision": 0.6086956521739131,
+      "recall": 0.4117647058823529,
+      "f1": 0.4912280701754386,
+      "support": 34
+    },
+    {
+      "population": "LWK",
+      "super_population": "AFR",
+      "precision": 0.4642857142857143,
+      "recall": 0.6190476190476191,
+      "f1": 0.5306122448979592,
+      "support": 21
+    },
+    {
+      "population": "MSL",
+      "super_population": "AFR",
+      "precision": 0.05555555555555555,
+      "recall": 0.14285714285714285,
+      "f1": 0.08,
+      "support": 7
+    },
+    {
+      "population": "YRI",
+      "super_population": "AFR",
+      "precision": 0.5416666666666666,
+      "recall": 0.4482758620689655,
+      "f1": 0.49056603773584906,
+      "support": 29
+    },
+    {
+      "population": "CLM",
+      "super_population": "AMR",
+      "precision": 0.2222222222222222,
+      "recall": 0.125,
+      "f1": 0.16,
+      "support": 16
+    },
+    {
+      "population": "MXL",
+      "super_population": "AMR",
+      "precision": 0.14285714285714285,
+      "recall": 1.0,
+      "f1": 0.25,
+      "support": 1
+    },
+    {
+      "population": "PEL",
+      "super_population": "AMR",
+      "precision": 0.5,
+      "recall": 0.7142857142857143,
+      "f1": 0.588235294117647,
+      "support": 7
+    },
+    {
+      "population": "PUR",
+      "super_population": "AMR",
+      "precision": 0.5,
+      "recall": 0.36,
+      "f1": 0.41860465116279066,
+      "support": 25
+    },
+    {
+      "population": "CDX",
+      "super_population": "EAS",
+      "precision": 0.42105263157894735,
+      "recall": 0.5333333333333333,
+      "f1": 0.47058823529411764,
+      "support": 15
+    },
+    {
+      "population": "CHB",
+      "super_population": "EAS",
+      "precision": 0.3448275862068966,
+      "recall": 0.4166666666666667,
+      "f1": 0.37735849056603776,
+      "support": 24
+    },
+    {
+      "population": "CHS",
+      "super_population": "EAS",
+      "precision": 0.3448275862068966,
+      "recall": 0.38461538461538464,
+      "f1": 0.3636363636363637,
+      "support": 26
+    },
+    {
+      "population": "JPT",
+      "super_population": "EAS",
+      "precision": 0.6666666666666666,
+      "recall": 0.56,
+      "f1": 0.6086956521739131,
+      "support": 25
+    },
+    {
+      "population": "KHV",
+      "super_population": "EAS",
+      "precision": 0.5454545454545454,
+      "recall": 0.2857142857142857,
+      "f1": 0.37499999999999994,
+      "support": 21
+    },
+    {
+      "population": "CEU",
+      "super_population": "EUR",
+      "precision": 0.14285714285714285,
+      "recall": 0.09523809523809523,
+      "f1": 0.11428571428571427,
+      "support": 21
+    },
+    {
+      "population": "FIN",
+      "super_population": "EUR",
+      "precision": 0.41379310344827586,
+      "recall": 0.5714285714285714,
+      "f1": 0.48000000000000004,
+      "support": 21
+    },
+    {
+      "population": "GBR",
+      "super_population": "EUR",
+      "precision": 0.08333333333333333,
+      "recall": 0.23076923076923078,
+      "f1": 0.12244897959183675,
+      "support": 13
+    },
+    {
+      "population": "IBS",
+      "super_population": "EUR",
+      "precision": 0.15384615384615385,
+      "recall": 0.07142857142857142,
+      "f1": 0.0975609756097561,
+      "support": 28
+    },
+    {
+      "population": "TSI",
+      "super_population": "EUR",
+      "precision": 0.3333333333333333,
+      "recall": 0.25,
+      "f1": 0.28571428571428575,
+      "support": 28
+    },
+    {
+      "population": "BEB",
+      "super_population": "SAS",
+      "precision": 0.05555555555555555,
+      "recall": 0.125,
+      "f1": 0.07692307692307691,
+      "support": 8
+    },
+    {
+      "population": "GIH",
+      "super_population": "SAS",
+      "precision": 0.4827586206896552,
+      "recall": 0.56,
+      "f1": 0.5185185185185185,
+      "support": 25
+    },
+    {
+      "population": "ITU",
+      "super_population": "SAS",
+      "precision": 0.23809523809523808,
+      "recall": 0.20833333333333334,
+      "f1": 0.22222222222222224,
+      "support": 24
+    },
+    {
+      "population": "PJL",
+      "super_population": "SAS",
+      "precision": 0.25,
+      "recall": 0.2222222222222222,
+      "f1": 0.23529411764705882,
+      "support": 18
+    },
+    {
+      "population": "STU",
+      "super_population": "SAS",
+      "precision": 0.26666666666666666,
+      "recall": 0.16666666666666666,
+      "f1": 0.2051282051282051,
+      "support": 24
+    }
+  ],
+  "confused_pairs": [
+    {
+      "a": "CHB",
+      "b": "CHS",
+      "total": 17,
+      "a_to_b": 9,
+      "b_to_a": 8,
+      "a_support": 24,
+      "b_support": 26
+    },
+    {
+      "a": "TSI",
+      "b": "GBR",
+      "total": 12,
+      "a_to_b": 10,
+      "b_to_a": 2,
+      "a_support": 28,
+      "b_support": 13
+    },
+    {
+      "a": "ITU",
+      "b": "STU",
+      "total": 11,
+      "a_to_b": 7,
+      "b_to_a": 4,
+      "a_support": 24,
+      "b_support": 24
+    },
+    {
+      "a": "CHS",
+      "b": "CDX",
+      "total": 10,
+      "a_to_b": 6,
+      "b_to_a": 4,
+      "a_support": 26,
+      "b_support": 15
+    },
+    {
+      "a": "GWD",
+      "b": "LWK",
+      "total": 10,
+      "a_to_b": 8,
+      "b_to_a": 2,
+      "a_support": 34,
+      "b_support": 21
+    }
+  ],
+  "calibration": null
+}

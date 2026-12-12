@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 class SampleMetadata(BaseModel):
@@ -99,6 +100,23 @@ class PredictionResult(BaseModel):
     class_probabilities: dict[str, float]  # all classes, human-readable labels
     top_markers: list[MarkerContribution]
     model_artifact_version: str  # S3 key of the artifact bundle used
+    variants_observed: int  # registry variants with a readable genotype in the input VCF
+    variants_total: int  # variants in the model's FeatureRegistry
+    variant_coverage: float  # variants_observed / variants_total, unrounded
+
+    # @spec PRED-DATA-003, PRED-DATA-004, PRED-DATA-005, PRED-PROC-023
+    @model_validator(mode="after")
+    def _coverage_is_consistent(self) -> PredictionResult:
+        if not 1 <= self.variants_observed <= self.variants_total:
+            raise ValueError(
+                f"variants_observed {self.variants_observed} must be between 1 and "
+                f"variants_total {self.variants_total}")
+        expected = self.variants_observed / self.variants_total
+        if not math.isclose(self.variant_coverage, expected):
+            raise ValueError(
+                f"variant_coverage {self.variant_coverage} does not equal "
+                f"variants_observed / variants_total = {expected}")
+        return self
 
 
 class FoldResult(BaseModel):

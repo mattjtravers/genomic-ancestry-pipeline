@@ -9,6 +9,8 @@ Bundled single-sample VCF files for the demo site. The numbered samples appear u
 | [sample_snp_3.vcf](sample_snp_3.vcf) | CEU — Northern Europeans from Utah | ~91% | Yes |
 | [sample_snp_upload.vcf](sample_snp_upload.vcf) | JPT — Japanese in Tokyo | ~91% | No (upload demo only) |
 
+These three numbered samples are synthetic illustrative profiles, not real people; their high confidence is not representative of the model's accuracy, and the site labels them as such. Each sample's origin is recorded in [provenance.json](provenance.json) (`kind`: `synthetic` or `1000genomes-heldout`); the site build fails if a numbered sample has no entry.
+
 ## Format notes
 
 - VCF 4.2, GRCh37 reference, chromosome 15

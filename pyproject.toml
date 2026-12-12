@@ -22,6 +22,7 @@ dev = [
     "ruff==0.15.14",
     "pytest-playwright==0.10.0",
     "playwright==1.64.1",
+    "matplotlib==3.11.2",
 ]
 
 [build-system]

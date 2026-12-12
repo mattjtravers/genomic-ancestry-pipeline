@@ -36,11 +36,11 @@
 
 ## Variant Coverage
 
-- [ ] **PRED-DATA-003**: Every `PredictionResult` shall include `variants_observed`, the number of `FeatureRegistry` variants whose row in the input VCF carries a genotype the parser can read — the same count logged by `PRED-PROC-021`.
-- [ ] **PRED-DATA-004**: Every `PredictionResult` shall include `variants_total`, the number of variants in the loaded `FeatureRegistry`.
-- [ ] **PRED-DATA-005**: Every `PredictionResult` shall include `variant_coverage`, equal to `variants_observed / variants_total`, unrounded.
-- [ ] **PRED-PROC-023**: If a `PredictionResult` has `variants_observed` below 1 or above `variants_total`, or a `variant_coverage` for which `math.isclose(variant_coverage, variants_observed / variants_total)` is false, then its Pydantic validation shall fail.
-- [ ] **PRED-PROC-024**: When at least one `FeatureRegistry` variant has a genotype the parser can read in the input VCF, `predict()` shall return a `PredictionResult` whatever the value of `variant_coverage`.
+- [x] **PRED-DATA-003**: Every `PredictionResult` shall include `variants_observed`, the number of `FeatureRegistry` variants whose row in the input VCF carries a genotype the parser can read — the same count logged by `PRED-PROC-021`.
+- [x] **PRED-DATA-004**: Every `PredictionResult` shall include `variants_total`, the number of variants in the loaded `FeatureRegistry`.
+- [x] **PRED-DATA-005**: Every `PredictionResult` shall include `variant_coverage`, equal to `variants_observed / variants_total`, unrounded.
+- [x] **PRED-PROC-023**: If a `PredictionResult` has `variants_observed` below 1 or above `variants_total`, or a `variant_coverage` for which `math.isclose(variant_coverage, variants_observed / variants_total)` is false, then its Pydantic validation shall fail.
+- [x] **PRED-PROC-024**: When at least one `FeatureRegistry` variant has a genotype the parser can read in the input VCF, `predict()` shall return a `PredictionResult` whatever the value of `variant_coverage`.
 
 ## Marker Traceability
 

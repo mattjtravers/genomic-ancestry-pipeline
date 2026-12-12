@@ -7,6 +7,8 @@
   --border: #dadce0;
   --accent: #2f5bd3;
   --error: #b3261e;
+  --warn-bg: #fff4e5;
+  --warn-text: #7a4100;
   --pos: #2f5bd3;
   --neg: #c2410c;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -22,6 +24,8 @@
     --border: #34343a;
     --accent: #8ab4f8;
     --error: #f2b8b5;
+    --warn-bg: #3a2a12;
+    --warn-text: #fcd9a8;
     --pos: #8ab4f8;
     --neg: #fdba74;
   }
@@ -89,3 +93,20 @@ td:nth-child(2) { font-family: ui-monospace, monospace; }
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;
 }
+
+.note { color: var(--muted); font-size: 0.9rem; margin: 0.25rem 0; }
+.warning {
+  background: var(--warn-bg); color: var(--warn-text);
+  border-left: 3px solid currentColor; border-radius: 4px;
+  padding: 0.4rem 0.6rem; margin: 0.5rem 0; font-size: 0.9rem;
+}
+.top-populations { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0; padding: 0; }
+.top-populations [data-code] { font-weight: 600; text-decoration: underline dotted; cursor: help; }
+
+#model-performance figure { margin: 1rem 0; }
+#model-performance img { max-width: 100%; height: auto; display: block; }
+#model-performance figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 0.35rem; }
+#perf-reliability { max-width: min(100%, 26rem); }
+#perf-caveats { padding-left: 1.2rem; }
+#perf-table td:nth-child(2) { font-family: inherit; }
+#perf-table td:nth-child(n+3), #perf-table th:nth-child(n+3) { text-align: right; }
