@@ -2,7 +2,9 @@
 
 ## Overview
 
-The Genomic Ancestry Pipeline is an automated machine learning workflow that predicts ancestral population from raw single-nucleotide polymorphism (SNP) genomic data. Designed using a spec-driven development (SDD) methodology, it establishes an end-to-end pipeline that translates structured biological requirements into a reproducible model training and serverless inference architecture on AWS.
+The Genomic Ancestry Pipeline predicts a person's ancestral population from single-sample SNP genotype data, trained on the 1000 Genomes Project's 26 populations. It runs end to end on AWS: ingestion and training on SageMaker, serverless inference on Lambda behind an HTTP API, and a static demo site on GitHub Pages.
+
+The machine-learning model is the workload; the engineering focus is on running it reliably: release checks that stop mismatched outputs from being published, validation and named errors at stage boundaries, reproducible reports, measured latency, and an evaluation that states the model's uncertainty. Every change is written as an EARS requirement first, and tests cite the requirements they check.
 
 ---
 
@@ -16,46 +18,72 @@ Pick one of the bundled samples to see its result instantly, or upload your own 
 
 ---
 
+## Reliability and operations
+
+* **Release gates.** The site build refuses to publish when the bundled sample results, the held-out samples' provenance, and the evaluation outputs name different model versions, or when a sample result is missing or unreadable ([bin/assemble_site.py](bin/assemble_site.py); `UI-UI-055`, `UI-UI-087`, `UI-UI-103`, `UI-UI-106` in [docs/specs/07_ui.md](docs/specs/07_ui.md)). CI runs the full test suite before the deploy job ([.github/workflows/ci.yaml](.github/workflows/ci.yaml)).
+* **Verification over assumption.** The demo's samples are real 1000 Genomes individuals from the deployed model's held-out test split. Their membership is proven by rebuilding the split and reproducing the stored test confusion matrix cell for cell before anything is written ([heldout_samples.py](src/genomic_ancestry_pipeline/heldout_samples.py); `UI-UI-092`).
+* **Validated boundaries, named errors.** Each stage hands the next a Pydantic-validated model ([models.py](src/genomic_ancestry_pipeline/models.py)), and bad input stops the run with a named error instead of continuing: malformed VCF structure (`IngestError`), unlabelled samples (`PreprocessingError`, `PREP-PROC-014`), invalid probability rows or an empty test split (`TrainingError`, `TRAIN-PROC-017`, `TRAIN-PROC-019`), and inconsistent variant coverage in a prediction (`PRED-PROC-023`).
+* **Reproducible, atomic reports.** The evaluation report is byte-identical when rerun on the same inputs, is built in a temporary directory and swapped into place, and restores the previous output if the README update fails ([evaluation_reporting.py](src/genomic_ancestry_pipeline/evaluation_reporting.py); `EVAL-PROC-026`, `EVAL-PROC-030`, `EVAL-PROC-038`–`040` in [docs/specs/08_evaluation-reporting.md](docs/specs/08_evaluation-reporting.md)).
+* **Operability.** The deploy script checks `GET /health` after every deploy and fails on anything but HTTP 200 ([bin/04_deploy.sh](bin/04_deploy.sh); `DEPLOY-BE-044`, `045`). The Lambda writes JSON logs to CloudWatch with 14-day retention, every error response logs its error code, detail and API Gateway request ID (`DEPLOY-BE-022`), and every prediction logs how many of the model's variants the input supplied (`PRED-PROC-021`). See [docs/specs/06_deployment.md](docs/specs/06_deployment.md).
+* **Cost and latency trade-offs.** A static site, precomputed sample results and a warm-up request on page load (`UI-UI-027`) replace always-on compute. The API is throttled to 2 requests per second (burst 10) ([template.yaml](template.yaml)). Measured cold starts: 9.1–13.9 s for the first request after a deploy, 2.2–3.5 s for later ones ([docs/llds/06_deployment.md § Cold start](docs/llds/06_deployment.md#cold-start)).
+* **Lean inference image.** The Lambda image installs only what inference imports (XGBoost, NumPy, Pydantic, boto3); scikit-learn and pandas stay out of it, and a test checks that inference imports without them ([Dockerfile.predict](Dockerfile.predict), [tests/test_dockerfile_predict.py](tests/test_dockerfile_predict.py)).
+* **Spec-driven changes.** Requirements live as EARS specs with stable IDs ([docs/specs/](docs/specs/)), traced from the design documents ([docs/high-level-design.md](docs/high-level-design.md), [docs/llds/](docs/llds/)) to the tests and code that cite them in `@spec` comments.
+
+### Uncertainty quantification
+
+This work was added after GMU 590 (Digital Twins), applying its principle that a model's output isn't trusted until its uncertainty is measured. The pipeline reports per-population performance with each population's test support, accuracy against chance, the top three population probabilities for every prediction, how many of the model's variants each input supplied, and calibration. The current model was measured as over-confident (expected calibration error about 0.11) and is published with that caveat rather than tuned away ([Measured Calibration](docs/llds/08_evaluation-reporting.md#measured-calibration)).
+
+---
+
 ## Architectural Blueprint
 
 ```text
-[Raw SNP Data / VCF Input]
-            │
+[1000 Genomes public S3: chr15 VCF + sample info]
+            │  bin/02_ingest.sh (anonymous read)
             ▼
-┌───────────────────────┐
-│   Data Ingestion      │ ──► Validates file headers and chromosomal coordinates
-└───────────┬───────────┘
-            │ (Clean Data Stream)
-            ▼
-┌───────────────────────┐
-│ Feature Engineering   │ ──► Executes median imputation & quality-score filtering
-└───────────┬───────────┘
-            │ (Feature Matrices → Amazon S3)
-            ▼
-┌───────────────────────┐
-│  SageMaker Training   │ ──► Executes XGBoost training with cross-validation
-└───────────┬───────────┘
-            │ (Model Artifact → Amazon S3)
-            ▼
-┌───────────────────────┐
-│  AWS SAM Deployment   │ ──► Configures API Gateway and AWS Lambda environment
-└───────────┬───────────┘
-            │ (Public HTTP API: POST /predict, GET /health)
-            ▼
- [Static Site on GitHub Pages] ──► Renders ancestral population prediction, confidence, and top SNP markers
-
+┌──────────────────────────────┐
+│ Data Ingestion               │ ──► Keeps bi-allelic SNPs; copies the VCF and sample info
+└──────────────┬───────────────┘
+               │ (Raw data → Amazon S3 data/raw/)
+               ▼
+┌──────────────────────────────┐
+│ SageMaker Training Job       │     One container, bin/03_train.sh:
+│                              │ ──► Load: VCF header and record structure validated
+│                              │ ──► Preprocessing: per-population 80/20 split, missingness
+│                              │     filter, training-split median imputation
+│                              │ ──► Features: MAF, zero-variance, chi-squared top-N
+│                              │ ──► Training: XGBoost, 5-fold CV, one held-out test
+│                              │     evaluation with calibration
+└──────────────┬───────────────┘
+               │ (Model artifacts, evaluation report, test and out-of-fold
+               │  predictions → Amazon S3 models/{run_id}/)
+       ┌───────┴──────────────────────────┐
+       ▼                                  ▼
+┌──────────────────────┐   ┌──────────────────────────────┐
+│ AWS SAM Deployment   │   │ Evaluation Reporting         │ ──► Metrics table, confusion-matrix
+│ (bin/04_deploy.sh)   │   │ (bin/07)                     │     heatmap, reliability diagram
+└──────────┬───────────┘   └──────────────┬───────────────┘
+           │ Lambda + HTTP API            │ (Committed reports/evaluation/ and README)
+           │ (POST /predict, GET /health) │
+           │                              │   Held-out samples (bin/08) and precomputed
+           │                              │   results (bin/06) → committed samples/
+           ▼                              ▼
+ [Static site on GitHub Pages] ◄── built by bin/assemble_site.py, which checks that the
+                                   samples and evaluation name the same model version
 ```
 
-The system coordinates data from ingestion to deployment. Each state transition is managed by strict interface definitions, ensuring data validation occurs prior to handoffs between local compute and AWS infrastructure components.
+Only raw data and model outputs are stored in S3; preprocessing and feature engineering run inside the training job and their intermediate results are not persisted. The live site calls the API for uploads and reads everything else from files committed to the repository.
 
 ---
 
 ## Features
 
-* **Spec-Driven Ingestion Pipelines:** Translates structural biological specifications into deterministic Python data pipelines, using Pydantic to enforce runtime schema validation and eliminate silent data corruption.
-* **Production AWS Infrastructure via IaC:** Provisions and manages the entire cloud footprint—including API Gateway, AWS Lambda, and IAM roles—using AWS SAM templates to guarantee zero configuration drift.
-* **Automated Cloud Training Workflows:** Coordinates data handoffs from local environments to AWS SageMaker for structured XGBoost training, utilizing Amazon S3 as a secure feature and model artifact store.
-* **Enterprise Observability & Logging:** Integrates structured logging directly into the Python application runtime, enabling native AWS CloudWatch monitoring and alerting without custom parsing overhead.
+* **Release checks and deploy verification:** the site build refuses mismatched model versions, and every deploy ends with a health check that must return HTTP 200.
+* **Infrastructure as code for the serving path:** the AWS SAM template defines the HTTP API (with CORS and throttling), the Lambda function, its IAM role and its log group. The S3 bucket, the SageMaker role and the ECR repositories are created by the scripts in [bin/](bin/).
+* **CloudWatch logging:** the Lambda emits structured JSON logs at INFO, with error responses logged against the API Gateway request ID. No CloudWatch alarms or alerting are configured.
+* **Validated stage boundaries:** Pydantic models define each handoff between stages, and malformed input raises a named error rather than being passed on.
+* **Cloud training:** a SageMaker training job runs ingestion parsing, preprocessing, feature engineering, training and evaluation in one container; Amazon S3 stores the raw data and the versioned model artifacts.
+* **Static demo with precomputed results:** GitHub Pages serves the site, bundled samples render without calling the API, and uploads go to the live inference endpoint.
 
 ---
 
