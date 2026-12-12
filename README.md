@@ -31,7 +31,7 @@ Pick one of the bundled samples to see its result instantly, or upload your own 
 
 ### Uncertainty quantification
 
-This work was added after GMU 590 (Digital Twins), applying its principle that a model's output isn't trusted until its uncertainty is measured. The pipeline reports per-population performance with each population's test support, accuracy against chance, the top three population probabilities for every prediction, how many of the model's variants each input supplied, and calibration. The current model was measured as over-confident (expected calibration error about 0.11) and is published with that caveat rather than tuned away ([Measured Calibration](docs/llds/08_evaluation-reporting.md#measured-calibration)).
+A model's output isn't trusted until its uncertainty is measured. The pipeline reports per-population performance with each population's test support, accuracy against chance, the top three population probabilities for every prediction, how many of the model's variants each input supplied, and calibration. The current model was measured as over-confident (expected calibration error about 0.11) and is published with that caveat rather than tuned away ([Measured Calibration](docs/llds/08_evaluation-reporting.md#measured-calibration)).
 
 ---
 
