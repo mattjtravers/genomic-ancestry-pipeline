@@ -28,7 +28,7 @@ unconfigured). ``--evaluation`` defaults to the repository's
 ``reports/evaluation/``.
 """
 # @spec UI-UI-041, UI-UI-042, UI-UI-055, UI-UI-074, UI-UI-085, UI-UI-086, UI-UI-087
-# @spec UI-UI-088, UI-UI-106
+# @spec UI-UI-088, UI-UI-103, UI-UI-106
 from __future__ import annotations
 
 import argparse
@@ -93,6 +93,16 @@ def _read_provenance(samples_dir: Path, samples: list[tuple[int, Path]]) -> dict
     if missing:
         raise BuildError(f"no provenance entry in {path} for " + ", ".join(missing))
     return provenance
+
+
+def _check_held_out_from(provenance: dict, names: list[str], version: str) -> None:
+    """A held-out sample must come from the test split of the model the site describes."""
+    for name in names:
+        entry = provenance[name]
+        if entry["kind"] == "1000genomes-heldout" and entry.get("held_out_from") != version:
+            raise BuildError(
+                f"{name} was held out from model {entry.get('held_out_from')}, but the "
+                f"evaluation describes {version}; rerun bin/08_extract_heldout_samples.py")
 
 
 def _check_results(samples: list[tuple[int, Path]], version: str) -> None:
@@ -220,6 +230,7 @@ def assemble(out: Path, samples_dir: Path, endpoint: str, evaluation_dir: Path) 
     version = evaluation.get("model_artifact_version")
     _check_results(samples, version)
     provenance = _read_provenance(samples_dir, samples)
+    _check_held_out_from(provenance, [vcf.name for _, vcf in samples], version)
 
     source_html = (SITE_SRC / "index.html").read_text()
     if source_html.count(PLACEHOLDER) != 1:

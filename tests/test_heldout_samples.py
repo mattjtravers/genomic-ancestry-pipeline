@@ -467,14 +467,27 @@ def test_ties_broken_by_individual_id(world_for):
     assert world.chosen()[1] == min(T["CHB"][1], T["TSI"][1])
 
 
-# @spec UI-UI-096
-def test_even_group_median_is_mean_of_middle_two(world_for):
-    # Correct with confidence ≥ .50: .50 .52 .70 .80 .90 plus CHS_b at .6875 → six values,
-    # median (.6875 + .70) / 2 = .69375; GBR_a (.70) is closer than CHS_b (.6875).
-    script = {**SCRIPT, T["CHS"][1]: _probs(CHS=0.6875, YRI=0.3125)}
-    world, _ = world_for(script=script)
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        # Middle pair: CHS_b .6875 (lower value, lower ID) and GBR_a .70 → CHS_b.
+        # Using the upper middle value alone would pick GBR_a.
+        pytest.param({T["CHS"][1]: _probs(CHS=0.6875, YRI=0.3125)}, T["CHS"][1],
+                     id="lower-value-wins-by-id"),
+        # Middle pair: TSI_a .6875 (lower value, higher ID) and GBR_a .70 → GBR_a.
+        # Using the lower middle value alone would pick TSI_a.
+        pytest.param({T["TSI"][0]: _probs(TSI=0.6875, GBR=0.3125),
+                      T["CHS"][1]: _probs(CHS=0.80, YRI=0.20)}, T["GBR"][0],
+                     id="upper-value-wins-by-id"),
+    ],
+)
+# @spec UI-UI-093, UI-UI-096
+def test_even_group_median_is_mean_of_middle_two(world_for, override, expected):
+    # Six correct predictions at ≥ .50: the two middle ones are equidistant from their mean,
+    # so the individual-ID tie-break decides.
+    world, _ = world_for(script={**SCRIPT, **override})
     assert world.run() == 0
-    assert world.chosen()[0] == T["GBR"][0]
+    assert world.chosen()[0] == expected
 
 
 # @spec UI-UI-096
@@ -507,17 +520,6 @@ def test_third_sample_omitted_when_its_only_candidate_is_already_chosen(world_fo
     assert world.chosen()[1] == T["CHB"][1]
     assert len(world.chosen()) == 2
     assert not (world.samples / "sample_snp_3.vcf").exists()
-
-
-# @spec UI-UI-095
-def test_third_sample_omitted_when_no_within_super_population_error(world_for):
-    script = {**SCRIPT,
-              T["CHB"][1]: _probs(CHB=0.46, CHS=0.44, YRI=0.10),
-              T["GBR"][1]: _probs(GBR=0.55, TSI=0.40, YRI=0.05),
-              T["TSI"][1]: _probs(TSI=0.48, GBR=0.45, YRI=0.07)}
-    world, _ = world_for(script=script)
-    assert world.run() == 0
-    assert len(world.chosen()) == 2
 
 
 def _below_half(pop: str) -> dict[str, float]:

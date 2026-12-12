@@ -23,6 +23,9 @@ const NOTES = {
     + "averages, which pull the prediction toward the training population mix. Treat this "
     + "prediction with caution.",
   otherModel: "This result came from a different model version than the performance figures below.",
+  heldOut: (entry) =>
+    `Real 1000 Genomes individual ${entry.individual}, held out from training. `
+    + `True population: ${populationLabel(entry.population)}.`,
   synthetic:
     "Synthetic illustrative profile — not a real person. Its confidence is not representative of "
     + "the model's accuracy; see Model performance below.",
@@ -182,12 +185,20 @@ function renderCoverage(result) {
   ui.coverageWarning.hidden = !(known && coverage < LOW_COVERAGE);
 }
 
-// @spec UI-UI-011, UI-UI-012, UI-UI-032, UI-UI-060, UI-UI-061, UI-UI-072, UI-UI-073
+// Provenance note for a bundled sample's result, or "" for an upload.
+// @spec UI-UI-073, UI-UI-102
+function provenanceNote(entry) {
+  if (entry?.kind === "synthetic") return NOTES.synthetic;
+  if (entry?.kind === "1000genomes-heldout") return NOTES.heldOut(entry);
+  return "";
+}
+
+// @spec UI-UI-011, UI-UI-012, UI-UI-032, UI-UI-060, UI-UI-061, UI-UI-072
 function renderResult(result, sourceText, { live = false, entry = null } = {}) {
   ui.message.textContent = "";
   ui.source.textContent = sourceText;
-  ui.provenance.textContent = entry?.kind === "synthetic" ? NOTES.synthetic : "";
-  ui.provenance.hidden = entry?.kind !== "synthetic";
+  ui.provenance.textContent = provenanceNote(entry);
+  ui.provenance.hidden = ui.provenance.textContent === "";
   const otherModel = live && PAGE_MODEL_VERSION !== null
     && result.model_artifact_version !== PAGE_MODEL_VERSION;
   ui.versionNote.textContent = otherModel ? NOTES.otherModel : "";
